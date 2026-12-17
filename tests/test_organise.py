@@ -1,0 +1,122 @@
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.request
+from datetime import date
+from pathlib import Path
+
+os.environ.pop("MARGIN_API_KEY", None)
+
+from app import create_server
+from margin.ask import answer
+from margin.brief import rank
+from margin.extract import parse_note
+
+TODAY = date(2026, 12, 17)
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name: str) -> str:
+    return (ROOT / "samples" / name).read_text(encoding="utf-8")
+
+
+class RankAndAskTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = []
+        self.notes = []
+        for index, name in enumerate(
+            (
+                "01-northwind-standup.md",
+                "02-history-voice-note.md",
+                "03-harbour-kickoff.md",
+            ),
+            start=1,
+        ):
+            body = load(name)
+            note = parse_note(body, today=TODAY)
+            self.notes.append({"id": index, "title": note["title"], "body": body, "summary": note["summary"]})
+            for action in note["actions"]:
+                self.rows.append({**action, "status": "open", "note_id": index})
+
+    def test_due_today_outranks_my_later_work(self):
+        ranked = rank(self.rows, TODAY, {"me", "i", "lina"})
+        self.assertEqual(ranked[0]["owner"], "Jordan")
+        self.assertEqual(ranked[0]["due"], "2026-12-17")
+        self.assertTrue(any(row["owner"] == "Lina" and row["yours"] for row in ranked))
+        self.assertTrue(any(row["owner"] == "Priya" and row["waiting"] for row in ranked))
+        self.assertGreater(ranked[0]["score"], next(row["score"] for row in ranked if row["owner"] == "Lina"))
+        priya = next(row["score"] for row in ranked if row["owner"] == "Priya")
+        soon_personal = next(row["score"] for row in ranked if "Amir" in row["text"])
+        self.assertGreater(priya, soon_personal)
+
+    def test_questions_quote_the_notes(self):
+        legal = answer("who is chasing legal", self.notes, self.rows)
+        self.assertTrue(any(item["owner"] == "Maya" for item in legal["actions"]))
+        self.assertTrue(legal["quotes"])
+
+        book = answer("when is the library book due", self.notes, self.rows)
+        self.assertTrue(any("library" in item["text"].lower() for item in book["actions"]))
+        self.assertEqual(next(item["due"] for item in book["actions"] if "library" in item["text"].lower()), "2026-12-20")
+
+        empty = answer("what is the office wifi password", self.notes, self.rows)
+        self.assertEqual(empty["quotes"], [])
+        self.assertEqual(empty["actions"], [])
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.httpd = create_server(Path(self.tmp.name) / "margin.db", "127.0.0.1", 0)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.tmp.cleanup()
+
+    def test_save_rank_done_and_ask(self):
+        page = self._request("/")
+        self.assertIn("Margin", page)
+
+        saved = self._request(
+            "/api/notes",
+            {"title": "", "text": load("01-northwind-standup.md")},
+        )
+        self.assertEqual(len(saved["actions"]), 4)
+        self.assertIn("cut", saved["summary"].lower())
+
+        ledger = self._request("/api/ledger")
+        self.assertEqual(ledger["open"][0]["owner"], "Jordan")
+        self.assertIn("due today", ledger["brief"]["headline"].lower())
+
+        done = self._request(f"/api/actions/{ledger['open'][0]['id']}", {"status": "done"})
+        self.assertEqual(done["status"], "done")
+        ledger = self._request("/api/ledger")
+        self.assertEqual(len(ledger["done"]), 1)
+        self.assertNotEqual(ledger["open"][0]["owner"], "Jordan")
+
+        self._request("/api/notes", {"text": load("02-history-voice-note.md")})
+        found = self._request("/api/ask", {"question": "when is the library book due"})
+        self.assertTrue(any("library" in item["text"].lower() for item in found["actions"]))
+        self.assertEqual(found["engine"], "local")
+
+    def _request(self, path, payload=None):
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(self.base + path, data=data, headers=headers)
+        with urllib.request.urlopen(request, timeout=5) as response:
+            body = response.read().decode("utf-8")
+        if path == "/":
+            return body
+        return json.loads(body)
+
+
+if __name__ == "__main__":
+    unittest.main()
