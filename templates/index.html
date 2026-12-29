@@ -3,98 +3,222 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Margin</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23f7f3ec'/%3E%3Crect x='4' width='1.5' height='16' fill='%23b4332a'/%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,620&family=Outfit:wght@380;500;640&display=swap" rel="stylesheet">
+  <meta name="theme-color" content="#f5f4ef">
+  <meta name="description" content="A quiet workspace for turning notes into clear next steps.">
+  <title>Margin — Notes to next steps</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%232d473b'/%3E%3Cpath d='M10 28V12h4v2c1-1.6 2.5-2.4 4.4-2.4 2.1 0 3.6.9 4.4 2.7 1.1-1.8 2.8-2.7 5-2.7 3.4 0 5.2 2.1 5.2 5.9V28h-4.2v-9.8c0-2.1-.9-3.1-2.6-3.1s-2.8 1.2-2.8 3.3V28h-4.1v-9.8c0-2.1-.9-3.1-2.6-3.1s-2.8 1.2-2.8 3.3V28z' fill='%23f4f2e9'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <div class="sheet">
-    <div class="sheet-inner">
-      <header class="top">
-        <div class="brand">
-          <p class="mark">Margin</p>
-          <p class="tag">Notes in. The work, in order.</p>
-        </div>
-        <nav class="views" aria-label="Sections">
-          <button type="button" class="view is-on" data-view="capture">Capture</button>
-          <button type="button" class="view" data-view="ledger">Ledger <span id="open-count"></span></button>
-          <button type="button" class="view" data-view="ask">Ask</button>
-        </nav>
-        <label class="you">Your name
-          <input id="your-name" type="text" maxlength="80" placeholder="So your tasks rise" autocomplete="name">
-        </label>
-      </header>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Margin workspace">
+      <a class="brand" href="/" aria-label="Margin home">
+        <span class="brand-mark" aria-hidden="true">m</span>
+        <span class="brand-copy">
+          <span class="brand-name">margin</span>
+          <span class="brand-caption">Notes to next steps</span>
+        </span>
+      </a>
 
-      <section id="capture" class="panel">
-        <div class="compose">
-          <label class="field">
-            <span>Title, if the note has no heading</span>
-            <input id="title" type="text" maxlength="120" placeholder="Optional">
+      <p class="side-label">Workspace</p>
+      <nav class="primary-nav" aria-label="Main navigation">
+        <button type="button" class="view is-on" data-view="capture" aria-current="page">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v13M3.5 10h13"/></svg>
+          <span>Capture</span>
+        </button>
+        <button type="button" class="view" data-view="ledger">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5h12M4 10h12M4 14.5h8"/><circle cx="2.5" cy="5.5" r=".7"/><circle cx="2.5" cy="10" r=".7"/><circle cx="2.5" cy="14.5" r=".7"/></svg>
+          <span>Ledger</span>
+          <span class="nav-count" id="open-count" aria-label="Open actions"></span>
+        </button>
+        <button type="button" class="view" data-view="ask">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h12v9H9l-4 3v-3H4z"/><path d="M7 8h6M7 10.5h4"/></svg>
+          <span>Ask</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-rule"></div>
+      <label class="profile-field" for="your-name">
+        <span class="profile-kicker">Personalise your ledger</span>
+        <span class="profile-label">Your name</span>
+        <input id="your-name" type="text" maxlength="80" placeholder="Add your name" autocomplete="name">
+      </label>
+      <p id="settings-status" class="inline-status" role="status" aria-live="polite"></p>
+
+      <div class="sidebar-bottom">
+        <span class="demo-indicator"><span class="status-dot"></span>Shared demo workspace</span>
+        <span class="sidebar-note">A little more clarity, every day.</span>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <div id="app-error" class="notice notice-error" role="alert" hidden></div>
+
+      <section id="capture" class="page" aria-labelledby="capture-heading">
+        <header class="page-heading">
+          <p class="eyebrow"><span class="eyebrow-mark"></span> Capture</p>
+          <h1 id="capture-heading">Make room for what matters.</h1>
+          <p class="page-intro">Drop in the rough notes. Margin will find the decisions, dates, and next steps.</p>
+        </header>
+
+        <div class="capture-grid">
+          <form id="note-form" class="surface compose-card">
+            <div class="card-heading">
+              <div>
+                <p class="card-kicker">Start with the raw version</p>
+                <h2>A note, just as it is</h2>
+              </div>
+              <span class="step-badge">01</span>
+            </div>
+            <label class="field title-field" for="title">
+              <span class="field-label">Title <span class="optional">Optional</span></span>
+              <input id="title" name="title" type="text" maxlength="120" placeholder="Give this note a name">
+            </label>
+            <label class="field note-field" for="note">
+              <span class="field-label">Your note</span>
+              <textarea id="note" name="note" rows="10" maxlength="100000" required placeholder="Paste meeting notes, a voice-note transcript, or a thought in progress…"></textarea>
+            </label>
+            <div class="editor-meta">
+              <span class="shortcut-hint"><kbd>Ctrl</kbd><span>or</span><kbd>⌘</kbd><kbd>Enter</kbd> to read</span>
+              <span id="note-count" class="character-count">0 / 100,000</span>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="button button-primary" id="read">
+                <span class="button-label">Read this note</span>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11M10 5l5 5-5 5"/></svg>
+              </button>
+              <p class="date-hint">Relative dates are read from today.</p>
+            </div>
+            <p id="form-error" class="notice notice-error" role="alert" hidden></p>
+            <p id="capture-status" class="inline-status" role="status" aria-live="polite"></p>
+
+            <div class="sample-area">
+              <div class="sample-heading">
+                <span class="sample-heading-title">Try a sample</span>
+                <span class="sample-heading-note">Real examples, ready to explore</span>
+              </div>
+              <div id="sample-list" class="sample-list" aria-label="Sample notes"></div>
+            </div>
+          </form>
+
+          <section class="surface reading-card" id="reading" aria-labelledby="reading-heading" aria-live="polite" hidden>
+            <div class="card-heading">
+              <div>
+                <p class="card-kicker">Your note, understood</p>
+                <h2 id="reading-heading">A clearer picture</h2>
+              </div>
+              <span class="step-badge">02</span>
+            </div>
+            <p class="engine-pill" id="engine"></p>
+            <h3 id="read-title" class="result-title"></h3>
+            <p id="read-project" class="project-label"></p>
+            <p id="read-summary" class="result-summary"></p>
+            <div class="result-divider"></div>
+            <div class="result-section-heading">
+              <h3>Next steps</h3>
+              <span id="action-count" class="result-count"></span>
+            </div>
+            <div id="read-actions" class="preview-actions"></div>
+            <div class="result-actions">
+              <button type="button" class="button button-primary" id="keep">
+                <span class="button-label">Add to ledger</span>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+              </button>
+              <button type="button" class="button button-quiet" id="clear-reading">Discard preview</button>
+            </div>
+          </section>
+        </div>
+
+        <section id="kept" class="saved-section" aria-labelledby="saved-heading">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">Your library</p>
+              <h2 id="saved-heading">Saved notes</h2>
+            </div>
+            <p class="section-aside">Keep the context behind the work.</p>
+          </div>
+          <div id="note-list" class="saved-notes"></div>
+          <p id="notes-status" class="inline-status" role="status" aria-live="polite"></p>
+          <p id="notes-error" class="notice notice-error" role="alert" hidden></p>
+        </section>
+      </section>
+
+      <section id="ledger" class="page" aria-labelledby="ledger-heading" hidden>
+        <header class="page-heading page-heading-row">
+          <div>
+            <p class="eyebrow"><span class="eyebrow-mark"></span> Action ledger</p>
+            <h1 id="ledger-heading">A clear view of what’s next.</h1>
+            <p class="page-intro">Every commitment, gathered in one place and ordered by what needs attention.</p>
+          </div>
+          <div class="ledger-summary-mark" aria-hidden="true"><span>Today</span><span class="summary-mark-line"></span><span id="ledger-today"></span></div>
+        </header>
+
+        <div class="surface ledger-overview">
+          <div class="overview-copy">
+            <p class="card-kicker">Your current focus</p>
+            <p class="headline" id="headline"></p>
+          </div>
+          <div class="overview-stats" aria-label="Action totals">
+            <div class="stat"><strong id="open-total">0</strong><span>Open</span></div>
+            <div class="stat"><strong id="done-total">0</strong><span>Completed</span></div>
+          </div>
+        </div>
+
+        <p id="ledger-error" class="notice notice-error" role="alert" hidden></p>
+        <p id="ledger-status" class="inline-status" role="status" aria-live="polite"></p>
+        <div class="ledger-toolbar">
+          <label class="search-field" for="ledger-search">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
+            <input id="ledger-search" type="search" placeholder="Search actions, owners, projects" autocomplete="off">
           </label>
-          <label class="field grow">
-            <span>The note</span>
-            <textarea id="note" rows="14" placeholder="Paste a meeting note, a voice-note transcript, or whatever you just typed in a hurry."></textarea>
+          <div id="filters" class="filter-list" role="group" aria-label="Filter actions"></div>
+        </div>
+        <div id="projects" class="project-list" role="group" aria-label="Filter by project"></div>
+        <div id="ledger-list" class="ledger-list" aria-live="polite"></div>
+        <div class="history-sections">
+          <div id="done-block"></div>
+          <div id="dismissed-block"></div>
+        </div>
+      </section>
+
+      <section id="ask" class="page ask-page" aria-labelledby="ask-heading" hidden>
+        <header class="page-heading">
+          <p class="eyebrow"><span class="eyebrow-mark"></span> Ask Margin</p>
+          <h1 id="ask-heading">Find the thread you’re looking for.</h1>
+          <p class="page-intro">Ask about something you’ve already saved. Answers are grounded in your notes and actions.</p>
+        </header>
+
+        <section class="surface ask-card" aria-label="Ask your notes">
+          <p class="card-kicker">A question for your notes</p>
+          <label class="field" for="question">
+            <span class="field-label">What would you like to find?</span>
+            <input id="question" type="search" placeholder="Ask about a person, project, or detail…" autocomplete="off">
           </label>
-          <div class="row">
-            <button type="button" class="primary" id="read">Read the note</button>
-            <p class="hint">Ctrl + Enter. Friday means this Friday.</p>
+          <div class="ask-examples" aria-label="Example questions">
+            <span class="examples-label">Try asking</span>
+            <button type="button" class="question-suggestion" data-question="Who is chasing Legal?">Who is chasing Legal?</button>
+            <button type="button" class="question-suggestion" data-question="When is the library book due?">When is the library book due?</button>
+            <button type="button" class="question-suggestion" data-question="What did we decide about the palette?">What did we decide about the palette?</button>
           </div>
-          <div class="samples">
-            <p>Try one of the three samples</p>
-            <div id="sample-list" class="chips"></div>
+          <div class="ask-submit-row">
+            <button type="button" class="button button-primary" id="ask-btn">
+              <span class="button-label">Search my notes</span>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
+            </button>
+            <span id="ask-engine" class="engine-pill" hidden></span>
           </div>
-          <p id="form-error" class="error" role="alert" hidden></p>
-        </div>
-        <aside class="reading" id="reading" hidden>
-          <p class="engine" id="engine"></p>
-          <h2 id="read-title"></h2>
-          <p class="project" id="read-project"></p>
-          <p class="summary" id="read-summary"></p>
-          <h3>Actions</h3>
-          <div id="read-actions"></div>
-          <div class="row">
-            <button type="button" class="primary" id="keep">Add to the ledger</button>
-            <button type="button" class="quiet" id="clear-reading">Clear</button>
-          </div>
-        </aside>
+          <p id="ask-error" class="notice notice-error" role="alert" hidden></p>
+          <p id="ask-status" class="inline-status" role="status" aria-live="polite"></p>
+        </section>
+        <div id="ask-result" class="answer-results" aria-live="polite"></div>
       </section>
 
-      <section id="kept" class="kept">
-        <h2>Kept notes</h2>
-        <div id="note-list"></div>
-      </section>
-
-      <section id="ledger" class="panel" hidden>
-        <p class="headline" id="headline"></p>
-        <div class="row filters">
-          <div class="chips" id="filters" role="tablist"></div>
-          <div class="chips" id="projects"></div>
-        </div>
-        <div id="ledger-list"></div>
-        <div id="done-block"></div>
-        <div id="dismissed-block"></div>
-      </section>
-
-      <section id="ask" class="panel ask" hidden>
-        <label class="field">
-          <span>Ask the notes you have already kept</span>
-          <input id="question" type="text" placeholder="Who is chasing Legal? When is the library book due?">
-        </label>
-        <div class="row">
-          <button type="button" class="primary" id="ask-btn">Look it up</button>
-        </div>
-        <p id="ask-error" class="error" role="alert" hidden></p>
-        <div id="ask-result"></div>
-      </section>
-
-      <footer class="foot">
-        <p>Read on this computer. A note leaves the machine only if you put an API key in <code>.env</code>.</p>
+      <footer class="privacy-notice">
+        <span class="privacy-icon" aria-hidden="true">i</span>
+        <p><strong>Shared public demo.</strong> Notes entered here are stored by this service and visible to anyone who can access it. Avoid sensitive information. If a model is configured, note content may also be sent to its provider.</p>
       </footer>
-    </div>
+    </main>
   </div>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js" defer></script>
 </body>
 </html>

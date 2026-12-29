@@ -2,6 +2,7 @@ const state = {
   view: "capture",
   filter: "all",
   project: "all",
+  search: "",
   ledger: null,
   showDone: false,
   showDismissed: false,
@@ -13,99 +14,166 @@ document.querySelectorAll(".view").forEach((button) => {
   button.addEventListener("click", () => show(button.dataset.view));
 });
 
-$("read").addEventListener("click", readNote);
+$("note-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  readNote();
+});
 $("keep").addEventListener("click", keepNote);
-$("clear-reading").addEventListener("click", () => $("reading").hidden = true);
+$("clear-reading").addEventListener("click", () => {
+  $("reading").hidden = true;
+  setStatus("capture-status", "");
+});
 $("ask-btn").addEventListener("click", ask);
 $("question").addEventListener("keydown", (event) => {
   if (event.key === "Enter") ask();
 });
 $("note").addEventListener("keydown", (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") readNote();
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    readNote();
+  }
 });
+$("note").addEventListener("input", updateNoteCount);
 $("your-name").addEventListener("change", saveName);
+$("ledger-search").addEventListener("input", (event) => {
+  state.search = event.target.value.trim().toLowerCase();
+  renderLedger();
+});
+document.querySelectorAll(".question-suggestion").forEach((button) => {
+  button.addEventListener("click", () => {
+    $("question").value = button.dataset.question;
+    $("question").focus();
+  });
+});
 
+updateNoteCount();
 boot();
 
 async function boot() {
-  const [settings, samples] = await Promise.all([
-    get("/api/settings"),
-    get("/api/samples"),
-  ]);
-  $("your-name").value = settings.your_name || "";
+  try {
+    const [settings, samples] = await Promise.all([
+      get("/api/settings"),
+      get("/api/samples"),
+    ]);
+    $("your-name").value = settings.your_name || "";
+    renderSamples(samples.samples);
+    await Promise.all([refreshNotes(), refreshLedger()]);
+  } catch (error) {
+    showError("app-error", `Margin couldn't load your workspace. ${error.message}`);
+  }
+}
+
+function renderSamples(samples) {
   const list = $("sample-list");
-  samples.samples.forEach((sample) => {
-    const button = document.createElement("button");
+  list.replaceChildren();
+  samples.forEach((sample) => {
+    const button = el("button", "sample-button", sample.title);
     button.type = "button";
-    button.className = "chip";
-    button.textContent = sample.title;
     button.addEventListener("click", () => {
       $("title").value = "";
       $("note").value = sample.text;
-      $("form-error").hidden = true;
+      updateNoteCount();
+      clearError("form-error");
+      setStatus("capture-status", "Sample loaded. Make it your own or read it as-is.");
       $("note").focus();
     });
     list.appendChild(button);
   });
-  await refreshNotes();
-  await refreshLedger();
 }
 
 function show(view) {
+  if (!["capture", "ledger", "ask"].includes(view)) return;
   state.view = view;
   document.querySelectorAll(".view").forEach((button) => {
-    button.classList.toggle("is-on", button.dataset.view === view);
+    const selected = button.dataset.view === view;
+    button.classList.toggle("is-on", selected);
+    if (selected) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
   });
   $("capture").hidden = view !== "capture";
-  $("kept").hidden = view !== "capture";
   $("ledger").hidden = view !== "ledger";
   $("ask").hidden = view !== "ask";
-  if (view === "ledger") refreshLedger();
+  if (view === "ledger") refreshLedger().catch((error) => {
+    showError("ledger-error", error.message);
+  });
 }
 
 async function readNote() {
-  const error = $("form-error");
-  error.hidden = true;
+  clearError("form-error");
+  clearError("app-error");
+  const text = $("note").value;
+  if (!text.trim()) {
+    showError("form-error", "Add a note before asking Margin to read it.");
+    $("note").focus();
+    return;
+  }
+
+  setStatus("capture-status", "Finding the decisions and next steps…");
+  setBusy("read", true, "Reading note…");
   try {
-    const parsed = await post("/api/parse", { title: $("title").value, text: $("note").value });
+    const parsed = await post("/api/parse", { title: $("title").value, text });
     renderReading(parsed);
-  } catch (err) {
-    error.hidden = false;
-    error.textContent = err.message;
+    setStatus("capture-status", "Preview ready. Review it before adding it to the ledger.");
+  } catch (error) {
+    showError("form-error", error.message);
+    setStatus("capture-status", "");
+  } finally {
+    setBusy("read", false);
   }
 }
 
 function renderReading(parsed) {
   $("reading").hidden = false;
   $("engine").textContent = parsed.engine.startsWith("model")
-    ? "Read with the model in your .env file."
-    : "Read on this computer.";
-  $("read-title").textContent = parsed.title;
-  $("read-project").textContent = parsed.project;
-  $("read-summary").textContent = parsed.summary || "No summary.";
+    ? "Model-assisted reading"
+    : "Read with Margin's local rules";
+  $("read-title").textContent = parsed.title || "Untitled note";
+  $("read-project").textContent = parsed.project || "General";
+  $("read-summary").textContent = parsed.summary || "No summary was found in this note.";
+  $("action-count").textContent = `${parsed.actions.length} ${parsed.actions.length === 1 ? "action" : "actions"}`;
+
   const box = $("read-actions");
   box.replaceChildren();
   if (!parsed.actions.length) {
-    box.appendChild(el("p", "empty", "No actions in this note. You can still keep it."));
-    return;
+    box.appendChild(emptyState("No next steps found", "You can still save this note for context."));
+  } else {
+    parsed.actions.forEach((action) => box.appendChild(actionCard(action, true)));
   }
-  parsed.actions.forEach((action) => box.appendChild(actionCard(action, false)));
 }
 
 async function keepNote() {
-  const error = $("form-error");
-  error.hidden = true;
+  clearError("form-error");
+  const text = $("note").value;
+  if (!text.trim()) {
+    showError("form-error", "Add a note before saving it.");
+    $("note").focus();
+    return;
+  }
+
+  setBusy("keep", true, "Saving note…");
+  setStatus("capture-status", "Saving your note and its actions…");
+  let saved;
   try {
-    await post("/api/notes", { title: $("title").value, text: $("note").value });
-    $("reading").hidden = true;
-    $("note").value = "";
-    $("title").value = "";
-    await refreshNotes();
-    await refreshLedger();
-    show("ledger");
-  } catch (err) {
-    error.hidden = false;
-    error.textContent = err.message;
+    saved = await post("/api/notes", { title: $("title").value, text });
+  } catch (error) {
+    showError("form-error", error.message);
+    setStatus("capture-status", "");
+    setBusy("keep", false);
+    return;
+  }
+
+  $("reading").hidden = true;
+  $("note").value = "";
+  $("title").value = "";
+  updateNoteCount();
+  setStatus("capture-status", `“${saved.title}” is in the ledger.`);
+  setBusy("keep", false);
+  show("ledger");
+
+  try {
+    await Promise.all([refreshNotes(), refreshLedger()]);
+  } catch (error) {
+    showError("app-error", `The note was saved, but the workspace could not refresh. ${error.message}`);
   }
 }
 
@@ -114,63 +182,83 @@ async function refreshNotes() {
   const box = $("note-list");
   box.replaceChildren();
   if (!data.notes.length) {
-    box.appendChild(el("p", "empty", "Nothing kept yet."));
+    box.appendChild(emptyState("Your note library is empty", "Saved notes will stay here for when you need the context."));
     return;
   }
+
   data.notes.forEach((note) => {
-    const card = document.createElement("article");
-    const copy = document.createElement("div");
+    const card = el("article", "saved-note");
+    const copy = el("div", "saved-note-copy");
     copy.appendChild(el("h3", "", note.title));
-    copy.appendChild(el("p", "", `${note.project} · ${note.open_count} open · ${note.engine}`));
-    const remove = document.createElement("button");
+    const detail = [
+      note.project || "General",
+      `${note.open_count} open ${note.open_count === 1 ? "action" : "actions"}`,
+      note.engine || "local",
+    ];
+    copy.appendChild(el("p", "", detail.join(" · ")));
+
+    const remove = el("button", "text-button", "Remove");
     remove.type = "button";
-    remove.className = "texty";
-    remove.textContent = "Remove";
-    remove.addEventListener("click", async () => {
-      await post("/api/notes/delete", { id: note.id });
-      await refreshNotes();
-      await refreshLedger();
-    });
+    remove.setAttribute("aria-label", `Remove note: ${note.title}`);
+    remove.addEventListener("click", () => removeNote(note, remove));
     card.append(copy, remove);
     box.appendChild(card);
   });
 }
 
+async function removeNote(note, button) {
+  clearError("notes-error");
+  button.disabled = true;
+  setStatus("notes-status", `Removing “${note.title}”…`);
+  try {
+    await post("/api/notes/delete", { id: note.id });
+    await Promise.all([refreshNotes(), refreshLedger()]);
+    setStatus("notes-status", `“${note.title}” was removed.`);
+  } catch (error) {
+    button.disabled = false;
+    showError("notes-error", error.message);
+    setStatus("notes-status", "");
+  }
+}
+
 async function refreshLedger() {
   state.ledger = await get("/api/ledger");
-  const count = state.ledger.open.length;
-  $("open-count").textContent = count ? `(${count})` : "";
+  const data = state.ledger;
+  $("open-count").textContent = data.open.length ? data.open.length : "";
+  $("open-total").textContent = data.open.length;
+  $("done-total").textContent = data.done.length;
+  $("headline").textContent = data.brief.headline;
+  $("ledger-today").textContent = pretty(data.today);
   renderLedger();
 }
 
 function renderLedger() {
   const data = state.ledger;
   if (!data) return;
-  $("headline").textContent = data.brief.headline;
   renderFilters();
+
   const list = $("ledger-list");
   list.replaceChildren();
   const rows = filtered(data.open);
   if (!rows.length) {
-    list.appendChild(el("p", "empty", data.open.length ? "Nothing in this filter." : "The ledger is empty."));
+    list.appendChild(emptyState(
+      data.open.length ? "No actions match these filters" : "Nothing on the list yet",
+      data.open.length ? "Try another search or clear a filter." : "Save a note from Capture and its next steps will appear here.",
+    ));
   }
+
   let pile = "";
   rows.forEach((action) => {
     const label = pileLabel(action.pile);
-    if (state.filter === "all" && state.project === "all" && label !== pile) {
+    if (!state.search && state.filter === "all" && state.project === "all" && label !== pile) {
       pile = label;
       list.appendChild(el("h2", "group", label));
     }
     list.appendChild(ledgerRow(action));
   });
-  renderExtra("done-block", data.done, "done", "Show done", state.showDone, () => {
-    state.showDone = !state.showDone;
-    renderLedger();
-  });
-  renderExtra("dismissed-block", data.dismissed, "dismissed", "Show dismissed", state.showDismissed, () => {
-    state.showDismissed = !state.showDismissed;
-    renderLedger();
-  });
+
+  renderExtra("done-block", data.done, "done", state.showDone);
+  renderExtra("dismissed-block", data.dismissed, "dismissed", state.showDismissed);
 }
 
 function renderFilters() {
@@ -183,23 +271,25 @@ function renderFilters() {
   const box = $("filters");
   box.replaceChildren();
   filters.forEach(([id, label]) => {
-    const button = document.createElement("button");
+    const button = el("button", `filter-button${state.filter === id ? " is-on" : ""}`, label);
     button.type = "button";
-    button.className = "chip" + (state.filter === id ? " is-on" : "");
-    button.textContent = label;
+    button.setAttribute("aria-pressed", String(state.filter === id));
     button.addEventListener("click", () => {
       state.filter = id;
       renderLedger();
     });
     box.appendChild(button);
   });
+
   const projects = $("projects");
   projects.replaceChildren();
-  ["all", ...state.ledger.projects].forEach((project) => {
-    const button = document.createElement("button");
+  const availableProjects = ["all", ...state.ledger.projects];
+  if (!availableProjects.includes(state.project)) state.project = "all";
+  availableProjects.forEach((project) => {
+    const label = project === "all" ? "Every project" : project;
+    const button = el("button", `project-button${state.project === project ? " is-on" : ""}`, label);
     button.type = "button";
-    button.className = "chip" + (state.project === project ? " is-on" : "");
-    button.textContent = project === "all" ? "Every project" : project;
+    button.setAttribute("aria-pressed", String(state.project === project));
     button.addEventListener("click", () => {
       state.project = project;
       renderLedger();
@@ -212,107 +302,109 @@ function filtered(rows) {
   const order = { overdue: 0, today: 1, week: 2, later: 3, none: 4 };
   return rows.filter((action) => {
     if (state.project !== "all" && action.project !== state.project) return false;
-    if (state.filter === "yours") return action.yours;
-    if (state.filter === "waiting") return action.waiting;
-    if (state.filter === "soon") return action.pile === "today" || action.pile === "overdue" || action.pile === "week";
+    if (state.filter === "yours" && !action.yours) return false;
+    if (state.filter === "waiting" && !action.waiting) return false;
+    if (state.filter === "soon" && !["today", "overdue", "week"].includes(action.pile)) return false;
+    if (state.search) {
+      const searchable = [action.text, action.owner, action.project, action.note_title, action.source]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      if (!searchable.includes(state.search)) return false;
+    }
     return true;
   }).sort((a, b) => (order[a.pile] - order[b.pile]) || (b.score - a.score));
 }
 
 function ledgerRow(action) {
-  const card = document.createElement("article");
-  card.className = "item " + action.pile + (action.yours ? " yours" : "") + (action.focus ? " focus" : "");
-  const check = document.createElement("button");
+  const card = el("article", `item ${action.pile}${action.yours ? " yours" : ""}${action.focus ? " focus" : ""}`);
+  const check = el("button", "check");
   check.type = "button";
-  check.className = "check";
-  check.setAttribute("aria-label", "Mark done");
-  check.addEventListener("click", () => changeAction(action.id, { status: "done" }));
+  check.setAttribute("aria-label", `Mark ${action.text} done`);
+  check.addEventListener("click", () => changeAction(action.id, { status: "done" }, check, "Action marked complete."));
+
   const body = document.createElement("div");
-  const title = document.createElement("p");
-  title.className = "task";
-  title.textContent = action.text;
+  const title = el("p", "task", action.text);
   if (action.urgent) {
-    const flag = document.createElement("span");
-    flag.className = "urgent";
-    flag.textContent = "Urgent";
+    const flag = el("span", "urgent", "Priority");
     title.append(document.createTextNode(" "), flag);
   }
-  body.appendChild(title);
-  body.appendChild(metaLine(action));
-  body.appendChild(el("p", "why", action.reason || ""));
-  if (action.source && action.source !== action.text) {
-    body.appendChild(el("p", "source", action.source));
-  }
-  const tools = document.createElement("div");
-  tools.className = "row";
+  body.append(title, metaLine(action));
+  if (action.reason) body.appendChild(el("p", "why", action.reason));
+  if (action.source && action.source !== action.text) body.appendChild(el("p", "source", action.source));
+
+  const tools = el("div", "item-tools");
   const due = document.createElement("input");
   due.type = "date";
+  due.className = "due-input";
   due.value = action.due || "";
-  due.setAttribute("aria-label", "Due date");
-  due.addEventListener("change", () => changeAction(action.id, { due: due.value }));
-  const dismiss = document.createElement("button");
+  due.setAttribute("aria-label", `Due date for ${action.text}`);
+  due.addEventListener("change", () => changeAction(action.id, { due: due.value }, due, "Due date updated."));
+  const dismiss = el("button", "text-button", "Dismiss");
   dismiss.type = "button";
-  dismiss.className = "texty";
-  dismiss.textContent = "Dismiss";
-  dismiss.addEventListener("click", () => changeAction(action.id, { status: "dismissed" }));
+  dismiss.addEventListener("click", () => changeAction(action.id, { status: "dismissed" }, dismiss, "Action dismissed."));
   tools.append(due, dismiss);
   body.appendChild(tools);
   card.append(check, body);
   return card;
 }
 
-function renderExtra(id, rows, status, label, open, toggle) {
+function renderExtra(id, rows, status, open) {
   const box = $(id);
   box.replaceChildren();
   if (!rows.length) return;
-  const button = document.createElement("button");
+
+  const label = status === "done" ? "Completed" : "Dismissed";
+  const section = el("section", "history-section");
+  const button = el("button", "history-toggle");
   button.type = "button";
-  button.className = "quiet";
-  button.textContent = `${open ? "Hide" : label} (${rows.length})`;
-  button.addEventListener("click", toggle);
-  box.appendChild(button);
-  if (!open) return;
-  rows.forEach((action) => {
-    const card = document.createElement("article");
-    card.className = "item";
-    const body = document.createElement("div");
-    body.appendChild(el("p", "task", action.text));
-    body.appendChild(metaLine(action));
-    if (status === "done" || status === "dismissed") {
-      const restore = document.createElement("button");
-      restore.type = "button";
-      restore.className = "texty";
-      restore.textContent = "Put back";
-      restore.addEventListener("click", () => changeAction(action.id, { status: "open" }));
-      body.appendChild(restore);
-    }
-    card.appendChild(body);
-    box.appendChild(card);
+  button.setAttribute("aria-expanded", String(open));
+  button.append(
+    el("span", "", `${label} (${rows.length})`),
+    el("span", "", open ? "Hide" : "Show"),
+  );
+  button.addEventListener("click", () => {
+    if (status === "done") state.showDone = !state.showDone;
+    else state.showDismissed = !state.showDismissed;
+    renderLedger();
   });
+  section.appendChild(button);
+
+  if (open) {
+    const items = el("div", "history-items");
+    rows.forEach((action) => {
+      const card = el("article", "history-item");
+      card.appendChild(el("p", "task", action.text));
+      card.appendChild(metaLine(action));
+      const restore = el("button", "text-button", "Put back in open actions");
+      restore.type = "button";
+      restore.addEventListener("click", () => changeAction(action.id, { status: "open" }, restore, "Action restored."));
+      card.appendChild(restore);
+      items.appendChild(card);
+    });
+    section.appendChild(items);
+  }
+  box.appendChild(section);
 }
 
-function actionCard(action) {
-  const card = document.createElement("article");
-  card.className = "action";
-  const body = document.createElement("div");
-  body.appendChild(el("p", "task", action.text));
-  body.appendChild(metaLine(action));
-  card.appendChild(body);
+function actionCard(action, preview = false) {
+  const card = el("article", preview ? "action-preview" : "action-preview");
+  const title = el("p", "task", action.text);
+  if (action.urgent) title.append(document.createTextNode(" "), el("span", "urgent", "Priority"));
+  card.appendChild(title);
+  card.appendChild(metaLine(action));
   return card;
 }
 
 function metaLine(action) {
-  const line = document.createElement("p");
-  line.className = "meta";
-  const owner = document.createElement("span");
-  owner.className = "owner" + (action.yours ? " mine" : action.owner ? "" : " none");
-  owner.textContent = action.owner || "No owner";
+  const line = el("p", "meta");
+  const owner = el("span", `owner${action.yours ? " mine" : action.owner ? "" : " none"}`, action.owner || "No owner");
   const bits = [pretty(action.due)];
   if (action.project) bits.push(action.project);
   const title = action.note_title || "";
   const project = (action.project || "").toLowerCase();
   if (title && !title.toLowerCase().includes(project)) bits.push(title);
-  line.append(owner, document.createTextNode(" · " + bits.join(" · ")));
+  line.append(owner, document.createTextNode(bits.filter(Boolean).join(" · ")));
   return line;
 }
 
@@ -322,65 +414,145 @@ function pileLabel(pile) {
     today: "Today",
     week: "This week",
     later: "Later",
-    none: "No date",
+    none: "No due date",
   }[pile] || "Open";
 }
 
-async function changeAction(id, fields) {
-  await post("/api/actions/" + id, fields);
-  await refreshLedger();
+async function changeAction(id, fields, control, successMessage) {
+  clearError("ledger-error");
+  if (control) control.disabled = true;
+  setStatus("ledger-status", "Updating action…");
+  try {
+    await post(`/api/actions/${id}`, fields);
+    await refreshLedger();
+    setStatus("ledger-status", successMessage);
+  } catch (error) {
+    if (control) control.disabled = false;
+    showError("ledger-error", error.message);
+    setStatus("ledger-status", "");
+  }
 }
 
 async function saveName() {
-  await post("/api/settings", { your_name: $("your-name").value });
-  await refreshLedger();
+  clearError("app-error");
+  setStatus("settings-status", "Saving…");
+  $("your-name").disabled = true;
+  try {
+    const saved = await post("/api/settings", { your_name: $("your-name").value });
+    $("your-name").value = saved.your_name || "";
+    setStatus("settings-status", "Name saved.");
+    if (state.ledger) await refreshLedger();
+  } catch (error) {
+    showError("app-error", `Your name could not be saved. ${error.message}`);
+    setStatus("settings-status", "");
+  } finally {
+    $("your-name").disabled = false;
+  }
 }
 
 async function ask() {
-  const error = $("ask-error");
-  error.hidden = true;
+  clearError("ask-error");
+  $("ask-result").replaceChildren();
+  $("ask-engine").hidden = true;
+  const question = $("question").value.trim();
+  if (!question) {
+    showError("ask-error", "Enter a question about a note you’ve saved.");
+    $("question").focus();
+    return;
+  }
+
+  setStatus("ask-status", "Searching your saved notes…");
+  setBusy("ask-btn", true, "Looking through notes…");
+  try {
+    const data = await post("/api/ask", { question });
+    renderAnswer(data);
+    $("ask-engine").textContent = data.engine === "model" ? "Model-assisted answer" : "Matched from saved notes";
+    $("ask-engine").hidden = false;
+    setStatus("ask-status", "Search complete.");
+  } catch (error) {
+    showError("ask-error", error.message);
+    setStatus("ask-status", "");
+  } finally {
+    setBusy("ask-btn", false);
+  }
+}
+
+function renderAnswer(data) {
   const result = $("ask-result");
   result.replaceChildren();
-  try {
-    const data = await post("/api/ask", { question: $("question").value });
-    result.appendChild(el("p", "summary", data.lead));
-    data.quotes.forEach((quote) => {
-      const card = document.createElement("article");
-      card.className = "quote";
-      card.appendChild(el("p", "meta", quote.title));
-      card.appendChild(el("p", "", quote.text));
-      result.appendChild(card);
-    });
-    data.actions.forEach((action) => result.appendChild(actionCard(action)));
-  } catch (err) {
-    error.hidden = false;
-    error.textContent = err.message;
-  }
+  result.appendChild(el("p", "answer-lead", data.lead));
+  data.quotes.forEach((quote) => {
+    const card = el("article", "quote-card");
+    card.appendChild(el("p", "quote-title", quote.title));
+    card.appendChild(el("p", "quote-text", quote.text));
+    result.appendChild(card);
+  });
+  data.actions.forEach((action) => result.appendChild(actionCard(action)));
+}
+
+function updateNoteCount() {
+  const count = $("note").value.length;
+  $("note-count").textContent = `${count.toLocaleString()} / 100,000`;
 }
 
 function pretty(iso) {
   if (!iso) return "No date";
   const [year, month, day] = iso.split("-").map(Number);
   if (!year || !month || !day) return iso;
-  return new Date(year, month - 1, day).toLocaleDateString("en-GB", {
+  return new Date(year, month - 1, day).toLocaleDateString(undefined, {
     weekday: "short",
     day: "numeric",
     month: "short",
   });
 }
 
-function el(tag, className, text) {
+function emptyState(title, message) {
+  const state = el("div", "empty-state");
+  state.append(el("strong", "", title), el("span", "", message));
+  return state;
+}
+
+function el(tag, className = "", text = "") {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text) node.textContent = text;
   return node;
 }
 
+function setBusy(id, busy, label = "") {
+  const button = $(id);
+  if (!button) return;
+  const text = button.querySelector(".button-label");
+  if (busy) {
+    if (!button.dataset.readyLabel && text) button.dataset.readyLabel = text.textContent;
+    if (text && label) text.textContent = label;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  } else {
+    if (text && button.dataset.readyLabel) text.textContent = button.dataset.readyLabel;
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+  }
+}
+
+function setStatus(id, message) {
+  $(id).textContent = message;
+}
+
+function showError(id, message) {
+  const target = $(id);
+  target.textContent = message;
+  target.hidden = false;
+}
+
+function clearError(id) {
+  const target = $(id);
+  target.textContent = "";
+  target.hidden = true;
+}
+
 async function get(url) {
-  const response = await fetch(url);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Something went wrong");
-  return data;
+  return readResponse(await fetch(url));
 }
 
 async function post(url, body) {
@@ -389,7 +561,16 @@ async function post(url, body) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Something went wrong");
+  return readResponse(response);
+}
+
+async function readResponse(response) {
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(response.ok ? "The server returned an unreadable response." : `Request failed (${response.status}).`);
+  }
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
   return data;
 }
