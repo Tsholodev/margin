@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 os.environ.pop("MARGIN_API_KEY", None)
 
-from app import create_server
+from app import PORT, create_server, database_path, main
 from margin.ask import answer
 from margin.brief import rank
 from margin.extract import parse_note
@@ -131,6 +131,13 @@ class ServerTests(unittest.TestCase):
                     urllib.request.urlopen(request, timeout=5)
                 self.assertEqual(error.exception.code, 400)
                 self.assertEqual(json.loads(error.exception.read()), {"error": "Could not read that request"})
+
+    def test_main_binds_to_configured_host(self):
+        with patch.dict(os.environ, {"HOST": "0.0.0.0"}):
+            with patch("app.create_server") as create:
+                create.return_value.serve_forever.side_effect = KeyboardInterrupt
+                main()
+        create.assert_called_once_with(database_path(), "0.0.0.0", PORT)
 
     def _request(self, path, payload=None):
         data = None

@@ -269,8 +269,9 @@ def _int_id(path: str) -> int:
 def main() -> None:
     load_env()
     data_path = database_path()
-    server = create_server(data_path, HOST, PORT)
-    print(f"Margin is running at http://{HOST}:{PORT}")
+    host = os.environ.get("HOST", HOST)
+    server = create_server(data_path, host, PORT)
+    print(f"Margin is running at http://{host}:{PORT}")
     print(f"Keep this window open. Notes are stored in {data_path}.")
     try:
         server.serve_forever()
