@@ -23,7 +23,7 @@ from margin.store import Store
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data" / "margin.db"
-HOST = "127.0.0.1"
+HOST = "0.0.0.0"
 PORT = int(os.environ.get("PORT", "5050"))
 
 
