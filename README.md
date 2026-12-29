@@ -12,11 +12,12 @@ and need no CORS setup or separate frontend build. The backend uses Python's
 standard-library WSGI interface and SQLite.
 
 For a hosted demo, deploy the whole app as one Render web service. Its
-`render.yaml` configures the app, health check, and a persistent disk for
-SQLite, using `MARGIN_DATA_DIR`. You can instead set the complete database
-file path with `MARGIN_DB_PATH`. Do not use this unauthenticated demo for
-private or sensitive notes: visitors to the live URL can read, add, change,
-and delete its data.
+`render.yaml` configures the app and health check. You can set the SQLite
+location with `MARGIN_DATA_DIR` or the complete database file path with
+`MARGIN_DB_PATH`. The free Render service uses ephemeral storage, so this
+database is not durable across restarts or deploys. Do not use this
+unauthenticated demo for private or sensitive notes: visitors to the live URL
+can read, add, change, and delete its data.
 
 ## Run it
 
@@ -38,13 +39,13 @@ test suite at build time, starts the app with `python app.py`, and checks
 `/healthz`. The app serves its own frontend and API; no Netlify site, CORS
 configuration, or frontend URL setting is needed.
 
-The Blueprint binds to `0.0.0.0`, uses Render's `PORT`, and mounts a 1 GB
-persistent disk at `/var/data` for SQLite. **Render persistent disks require a
-paid web service plan and incur ongoing charges.** Review the current price in
-Render before applying the Blueprint. SQLite on this disk is intended for one
-service instance; don't scale this service horizontally. Without the
-persistent disk, Render's filesystem is ephemeral and saved notes can be lost
-on restart or deploy.
+The Blueprint uses the Free plan in the Virginia region, binds to `0.0.0.0`,
+and uses Render's `PORT`. The build command runs the unit tests; the start
+command is `python app.py`. Free web services spin down after inactivity, and
+their filesystem is ephemeral: saved notes can be lost on restart or deploy.
+Treat this as a demo, not durable storage. To keep data, switch to a paid
+service with a persistent disk or move the app to PostgreSQL, reviewing
+Render's current database pricing before provisioning.
 
 The service is a public demo with no login: visitors can read, add, change, and
 delete the same notes. Use only sample or otherwise non-sensitive data unless
