@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from margin.brief import names_from
@@ -128,17 +128,30 @@ class Store:
 
     def update_action(self, action_id: int, fields: dict) -> dict | None:
         allowed = {}
-        if "status" in fields and fields["status"] in {"open", "done", "dismissed"}:
-            allowed["status"] = fields["status"]
+        if "status" in fields:
+            status = fields["status"]
+            if not isinstance(status, str) or status not in {"open", "done", "dismissed"}:
+                raise ValueError("Invalid action status")
+            allowed["status"] = status
         if "owner" in fields:
             owner = fields["owner"]
+            if owner is not None and not isinstance(owner, str):
+                raise ValueError("Invalid action owner")
             allowed["owner"] = owner.strip() if isinstance(owner, str) and owner.strip() else None
         if "due" in fields:
             due = fields["due"]
             if due in ("", None):
                 allowed["due"] = None
-            elif isinstance(due, str) and len(due) == 10 and due[4] == "-" and due[7] == "-":
-                allowed["due"] = due
+            elif isinstance(due, str):
+                try:
+                    parsed_due = date.fromisoformat(due)
+                except ValueError as exc:
+                    raise ValueError("Invalid due date") from exc
+                if parsed_due.isoformat() != due:
+                    raise ValueError("Invalid due date")
+                allowed["due"] = parsed_due.isoformat()
+            else:
+                raise ValueError("Invalid due date")
         if not allowed:
             return self._action_by_id(action_id)
         assignments = ", ".join(f"{column} = ?" for column in allowed)

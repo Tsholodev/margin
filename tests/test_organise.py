@@ -3,9 +3,11 @@ import os
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.pop("MARGIN_API_KEY", None)
 
@@ -67,6 +69,13 @@ class RankAndAskTests(unittest.TestCase):
 
 class ServerTests(unittest.TestCase):
     def setUp(self):
+        class FixedDate(date):
+            @classmethod
+            def today(cls):
+                return TODAY
+
+        self.date_patcher = patch("app.date", FixedDate)
+        self.date_patcher.start()
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.httpd = create_server(Path(self.tmp.name) / "margin.db", "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
@@ -77,6 +86,7 @@ class ServerTests(unittest.TestCase):
         self.httpd.shutdown()
         self.httpd.server_close()
         self.tmp.cleanup()
+        self.date_patcher.stop()
 
     def test_save_rank_done_and_ask(self):
         page = self._request("/")
@@ -103,6 +113,24 @@ class ServerTests(unittest.TestCase):
         found = self._request("/api/ask", {"question": "when is the library book due"})
         self.assertTrue(any("library" in item["text"].lower() for item in found["actions"]))
         self.assertEqual(found["engine"], "local")
+
+    def test_health_endpoint_and_invalid_due_date(self):
+        health = self._request("/healthz")
+        self.assertEqual(health, {"ok": True})
+
+        saved = self._request("/api/notes", {"text": load("01-northwind-standup.md")})
+        action_id = saved["actions"][0]["id"]
+        for update in ({"due": "2026-99-99"}, {"status": ["done"]}):
+            with self.subTest(update=update):
+                request = urllib.request.Request(
+                    self.base + f"/api/actions/{action_id}",
+                    data=json.dumps(update).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertEqual(error.exception.code, 400)
+                self.assertEqual(json.loads(error.exception.read()), {"error": "Could not read that request"})
 
     def _request(self, path, payload=None):
         data = None

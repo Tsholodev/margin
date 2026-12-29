@@ -4,6 +4,19 @@ Margin is the desk I wanted for messy notes. I paste a meeting note, a voice-not
 
 It runs on your machine. No account, no API key, and no install beyond Python.
 
+## Architecture
+
+The browser UI is served by the Python application. Its JavaScript calls the
+same host through relative `/api/...` URLs, so the page and API share an origin
+and need no CORS setup or separate frontend build. The backend uses Python's
+standard-library WSGI interface and SQLite.
+
+For a hosted demo, deploy the whole app as one PythonAnywhere web app. Put its
+SQLite file in a persistent directory using `MARGIN_DATA_DIR` (or set the
+complete file path with `MARGIN_DB_PATH`). Do not use this unauthenticated demo
+for private or sensitive notes: visitors to the live URL can read, add, change,
+and delete its data.
+
 ## Run it
 
 You need Python 3.10 or newer. From this folder:
@@ -15,6 +28,37 @@ python app.py
 Open http://127.0.0.1:5050
 
 On Windows, if `python` is not on your path, try `py -3 app.py`. Leave the window open. Notes are stored in `data/margin.db`, which is not part of the repository.
+
+## Deploy on PythonAnywhere
+
+The repository includes `wsgi.py` as the WSGI entry point. In PythonAnywhere,
+create a web app using a manual configuration, clone this repository into your
+home directory, and set its WSGI configuration to point to the checkout. For
+example, replace `<username>` and the checkout path with your own:
+
+```python
+import os
+import sys
+
+project_path = "/home/<username>/margin"
+if project_path not in sys.path:
+    sys.path.insert(0, project_path)
+
+os.environ["MARGIN_DATA_DIR"] = "/home/<username>/margin-data"
+from wsgi import application
+```
+
+Create the `margin-data` directory in your home directory, then reload the web
+app. Keep it outside the Git checkout so deploys do not overwrite the database.
+PythonAnywhere serves the frontend and API from the same web app; no Netlify
+site, CORS configuration, or frontend URL setting is needed. The web app must
+be configured for Python 3.10 or newer.
+
+To publish the source as a public GitHub repository, create an empty repository
+on GitHub, add it as this checkout's `origin`, and push the current branch.
+Never commit `.env` or database files. A public source repository does not make
+the hosted demo's notes private; use only sample or otherwise non-sensitive
+data unless authentication is added.
 
 The three sample notes are in `samples/`. The Capture screen has a button for each one. They were checked against Thursday 17 December 2026. Words like "Friday" and "next Tuesday" are counted from the day you paste the note, so the dates move if you open it on another day.
 
@@ -64,7 +108,18 @@ Python's standard library is the whole stack: a small web server, SQLite, and no
 
 ## How I used AI
 
-I built Margin with Grok in Cursor. I used it to draft the reader, the ledger, the page, and the tests, then I ran the tests against the three sample notes and clicked through the app in a browser. Where a result was wrong, I changed the rule and kept the sample as it was. The samples are real kinds of mess: a standup, a walking voice note, and a client kickoff. I did not tune the notes to flatter the reader.
+I built the initial version with Grok in Cursor. I used it to draft the reader,
+ledger, page, and tests, then ran the tests against all three sample notes and
+clicked through the app in a browser. When a result was wrong, I changed the
+rule and kept the sample unchanged rather than tuning the input to flatter the
+reader.
+
+For the deployment-readiness pass, I used Copilot in VS Code to inspect the
+frontend/API connection, adapt the app to WSGI hosting, configure persistent
+SQLite storage, and add tests for the health endpoint and invalid dates. I ran
+the Python test suite after the changes. AI suggestions were checked against
+the code and test results; they do not replace review of extraction quality or
+the privacy implications of hosting user notes.
 
 ## Where the AI got it wrong
 
