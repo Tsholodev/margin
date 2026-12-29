@@ -2,7 +2,9 @@
 
 Margin is the desk I wanted for messy notes. I paste a meeting note, a voice-note transcript, or a brain dump. It gives me a short summary and the actions, with an owner and a due date when the note actually has them. Those actions stay in one ledger, ranked by what needs me first.
 
-It runs on your machine. No account, no API key, and no install beyond Python.
+It can run locally or as a hosted shared demo. No account or install is required
+for visitors to the hosted app. API/model configuration is optional and stays
+on the server.
 
 ## Architecture
 

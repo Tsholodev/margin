@@ -110,6 +110,10 @@
               <span class="step-badge">02</span>
             </div>
             <p class="engine-pill" id="engine"></p>
+            <details class="original-note" open>
+              <summary>Original note</summary>
+              <p id="read-original"></p>
+            </details>
             <h3 id="read-title" class="result-title"></h3>
             <p id="read-project" class="project-label"></p>
             <p id="read-summary" class="result-summary"></p>
@@ -170,6 +174,7 @@
           <label class="search-field" for="ledger-search">
             <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
             <input id="ledger-search" type="search" placeholder="Search actions, owners, projects" autocomplete="off">
+            <button type="button" id="ledger-search-clear" class="search-clear" aria-label="Clear ledger search" hidden>Clear</button>
           </label>
           <div id="filters" class="filter-list" role="group" aria-label="Filter actions"></div>
         </div>

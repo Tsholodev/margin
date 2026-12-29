@@ -6,6 +6,8 @@ const state = {
   ledger: null,
   showDone: false,
   showDismissed: false,
+  readInFlight: false,
+  keepInFlight: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -34,9 +36,19 @@ $("note").addEventListener("keydown", (event) => {
   }
 });
 $("note").addEventListener("input", updateNoteCount);
+$("note").addEventListener("input", invalidateReading);
+$("title").addEventListener("input", invalidateReading);
 $("your-name").addEventListener("change", saveName);
 $("ledger-search").addEventListener("input", (event) => {
   state.search = event.target.value.trim().toLowerCase();
+  $("ledger-search-clear").hidden = !event.target.value;
+  renderLedger();
+});
+$("ledger-search-clear").addEventListener("click", () => {
+  $("ledger-search").value = "";
+  state.search = "";
+  $("ledger-search-clear").hidden = true;
+  $("ledger-search").focus();
   renderLedger();
 });
 document.querySelectorAll(".question-suggestion").forEach((button) => {
@@ -99,6 +111,7 @@ function show(view) {
 }
 
 async function readNote() {
+  if (state.readInFlight) return;
   clearError("form-error");
   clearError("app-error");
   const text = $("note").value;
@@ -108,25 +121,28 @@ async function readNote() {
     return;
   }
 
+  state.readInFlight = true;
   setStatus("capture-status", "Finding the decisions and next steps…");
   setBusy("read", true, "Reading note…");
   try {
     const parsed = await post("/api/parse", { title: $("title").value, text });
-    renderReading(parsed);
+    renderReading(parsed, text);
     setStatus("capture-status", "Preview ready. Review it before adding it to the ledger.");
   } catch (error) {
     showError("form-error", error.message);
     setStatus("capture-status", "");
   } finally {
+    state.readInFlight = false;
     setBusy("read", false);
   }
 }
 
-function renderReading(parsed) {
+function renderReading(parsed, originalText) {
   $("reading").hidden = false;
   $("engine").textContent = parsed.engine.startsWith("model")
     ? "Model-assisted reading"
     : "Read with Margin's local rules";
+  $("read-original").textContent = originalText;
   $("read-title").textContent = parsed.title || "Untitled note";
   $("read-project").textContent = parsed.project || "General";
   $("read-summary").textContent = parsed.summary || "No summary was found in this note.";
@@ -139,9 +155,12 @@ function renderReading(parsed) {
   } else {
     parsed.actions.forEach((action) => box.appendChild(actionCard(action, true)));
   }
+  $("reading").querySelector("details").open = true;
+  $("reading").scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
 async function keepNote() {
+  if (state.keepInFlight) return;
   clearError("form-error");
   const text = $("note").value;
   if (!text.trim()) {
@@ -150,6 +169,7 @@ async function keepNote() {
     return;
   }
 
+  state.keepInFlight = true;
   setBusy("keep", true, "Saving note…");
   setStatus("capture-status", "Saving your note and its actions…");
   let saved;
@@ -159,6 +179,7 @@ async function keepNote() {
     showError("form-error", error.message);
     setStatus("capture-status", "");
     setBusy("keep", false);
+    state.keepInFlight = false;
     return;
   }
 
@@ -168,6 +189,7 @@ async function keepNote() {
   updateNoteCount();
   setStatus("capture-status", `“${saved.title}” is in the ledger.`);
   setBusy("keep", false);
+  state.keepInFlight = false;
   show("ledger");
 
   try {
@@ -197,13 +219,37 @@ async function refreshNotes() {
     ];
     copy.appendChild(el("p", "", detail.join(" · ")));
 
+    const tools = el("div", "saved-note-tools");
+    const open = el("button", "text-button", "Open");
+    open.type = "button";
+    open.setAttribute("aria-label", `Open note: ${note.title}`);
+    open.addEventListener("click", () => openSavedNote(note));
     const remove = el("button", "text-button", "Remove");
     remove.type = "button";
     remove.setAttribute("aria-label", `Remove note: ${note.title}`);
     remove.addEventListener("click", () => removeNote(note, remove));
-    card.append(copy, remove);
+    tools.append(open, remove);
+    card.append(copy, tools);
     box.appendChild(card);
   });
+}
+
+async function openSavedNote(note) {
+  setStatus("notes-status", `Opening “${note.title}”…`);
+  try {
+    const saved = await get(`/api/notes/${note.id}`);
+    $("title").value = saved.title || "";
+    $("note").value = saved.body || "";
+    updateNoteCount();
+    $("reading").hidden = true;
+    show("capture");
+    setStatus("notes-status", "");
+    setStatus("capture-status", "Saved note loaded. Edit it or read it again.");
+    $("note").focus();
+  } catch (error) {
+    showError("notes-error", error.message);
+    setStatus("notes-status", "");
+  }
 }
 
 async function removeNote(note, button) {
@@ -222,7 +268,12 @@ async function removeNote(note, button) {
 }
 
 async function refreshLedger() {
-  state.ledger = await get("/api/ledger");
+  setStatus("ledger-status", "Loading the latest ledger…");
+  try {
+    state.ledger = await get("/api/ledger");
+  } finally {
+    setStatus("ledger-status", "");
+  }
   const data = state.ledger;
   $("open-count").textContent = data.open.length ? data.open.length : "";
   $("open-total").textContent = data.open.length;
@@ -493,6 +544,12 @@ function renderAnswer(data) {
 function updateNoteCount() {
   const count = $("note").value.length;
   $("note-count").textContent = `${count.toLocaleString()} / 100,000`;
+}
+
+function invalidateReading() {
+  if ($("reading").hidden) return;
+  $("reading").hidden = true;
+  setStatus("capture-status", "The note changed. Read it again to refresh the preview.");
 }
 
 function pretty(iso) {
