@@ -11,10 +11,11 @@ same host through relative `/api/...` URLs, so the page and API share an origin
 and need no CORS setup or separate frontend build. The backend uses Python's
 standard-library WSGI interface and SQLite.
 
-For a hosted demo, deploy the whole app as one PythonAnywhere web app. Put its
-SQLite file in a persistent directory using `MARGIN_DATA_DIR` (or set the
-complete file path with `MARGIN_DB_PATH`). Do not use this unauthenticated demo
-for private or sensitive notes: visitors to the live URL can read, add, change,
+For a hosted demo, deploy the whole app as one Render web service. Its
+`render.yaml` configures the app, health check, and a persistent disk for
+SQLite, using `MARGIN_DATA_DIR`. You can instead set the complete database
+file path with `MARGIN_DB_PATH`. Do not use this unauthenticated demo for
+private or sensitive notes: visitors to the live URL can read, add, change,
 and delete its data.
 
 ## Run it
@@ -29,36 +30,29 @@ Open http://127.0.0.1:5050
 
 On Windows, if `python` is not on your path, try `py -3 app.py`. Leave the window open. Notes are stored in `data/margin.db`, which is not part of the repository.
 
-## Deploy on PythonAnywhere
+## Deploy on Render
 
-The repository includes `wsgi.py` as the WSGI entry point. In PythonAnywhere,
-create a web app using a manual configuration, clone this repository into your
-home directory, and set its WSGI configuration to point to the checkout. For
-example, replace `<username>` and the checkout path with your own:
+The root `render.yaml` defines a single Python web service. Connect the public
+GitHub repository in Render and create a Blueprint from it. Render runs the
+test suite at build time, starts the app with `python app.py`, and checks
+`/healthz`. The app serves its own frontend and API; no Netlify site, CORS
+configuration, or frontend URL setting is needed.
 
-```python
-import os
-import sys
+The Blueprint binds to `0.0.0.0`, uses Render's `PORT`, and mounts a 1 GB
+persistent disk at `/var/data` for SQLite. **Render persistent disks require a
+paid web service plan and incur ongoing charges.** Review the current price in
+Render before applying the Blueprint. SQLite on this disk is intended for one
+service instance; don't scale this service horizontally. Without the
+persistent disk, Render's filesystem is ephemeral and saved notes can be lost
+on restart or deploy.
 
-project_path = "/home/<username>/margin"
-if project_path not in sys.path:
-    sys.path.insert(0, project_path)
+The service is a public demo with no login: visitors can read, add, change, and
+delete the same notes. Use only sample or otherwise non-sensitive data unless
+authentication is added. Never commit `.env` or database files. `wsgi.py`
+remains available as an optional WSGI entry point for other hosts; Render uses
+`app.py`.
 
-os.environ["MARGIN_DATA_DIR"] = "/home/<username>/margin-data"
-from wsgi import application
-```
-
-Create the `margin-data` directory in your home directory, then reload the web
-app. Keep it outside the Git checkout so deploys do not overwrite the database.
-PythonAnywhere serves the frontend and API from the same web app; no Netlify
-site, CORS configuration, or frontend URL setting is needed. The web app must
-be configured for Python 3.10 or newer.
-
-To publish the source as a public GitHub repository, create an empty repository
-on GitHub, add it as this checkout's `origin`, and push the current branch.
-Never commit `.env` or database files. A public source repository does not make
-the hosted demo's notes private; use only sample or otherwise non-sensitive
-data unless authentication is added.
+The public source repository is [Tsholodev/margin](https://github.com/Tsholodev/margin).
 
 The three sample notes are in `samples/`. The Capture screen has a button for each one. They were checked against Thursday 17 December 2026. Words like "Friday" and "next Tuesday" are counted from the day you paste the note, so the dates move if you open it on another day.
 
