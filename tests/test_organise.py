@@ -15,6 +15,7 @@ from app import PORT, create_server, database_path, main
 from margin.ask import answer
 from margin.brief import rank
 from margin.extract import parse_note
+from margin.llm import _iso
 
 TODAY = date(2026, 12, 17)
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +66,11 @@ class RankAndAskTests(unittest.TestCase):
         empty = answer("what is the office wifi password", self.notes, self.rows)
         self.assertEqual(empty["quotes"], [])
         self.assertEqual(empty["actions"], [])
+
+    def test_model_due_date_must_be_a_real_iso_date(self):
+        self.assertTrue(_iso("2026-02-28"))
+        self.assertFalse(_iso("2026-02-31"))
+        self.assertFalse(_iso("2026-2-03"))
 
 
 class ServerTests(unittest.TestCase):
@@ -132,6 +138,58 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 400)
                 self.assertEqual(json.loads(error.exception.read()), {"error": "Could not read that request"})
 
+    def test_action_create_edit_complete_reopen_and_delete(self):
+        note = self._request("/api/notes", {"text": load("01-northwind-standup.md")})
+        for invalid in (
+            {"note_id": note["id"], "text": "   "},
+            {"note_id": note["id"], "text": "Action", "due": "2026-02-31"},
+        ):
+            with self.subTest(invalid=invalid):
+                request = urllib.request.Request(
+                    self.base + "/api/actions",
+                    data=json.dumps(invalid).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertEqual(error.exception.code, 400)
+
+        action = self._request(
+            "/api/actions",
+            {
+                "note_id": note["id"],
+                "text": "Prepare the demo",
+                "owner": "Lina",
+                "due": "2026-12-20",
+                "urgent": True,
+            },
+        )
+        self.assertEqual(action["text"], "Prepare the demo")
+        self.assertEqual(action["owner"], "Lina")
+        self.assertEqual(action["due"], "2026-12-20")
+        self.assertTrue(action["urgent"])
+
+        edited = self._request(
+            f"/api/actions/{action['id']}",
+            {"text": "Prepare the customer demo", "owner": "Lina", "due": "2026-12-21"},
+        )
+        self.assertEqual(edited["text"], "Prepare the customer demo")
+        self.assertEqual(edited["due"], "2026-12-21")
+
+        completed = self._request(f"/api/actions/{action['id']}", {"status": "done"})
+        self.assertEqual(completed["status"], "done")
+        reopened = self._request(f"/api/actions/{action['id']}", {"status": "open"})
+        self.assertEqual(reopened["status"], "open")
+
+        self.assertEqual(self._delete(f"/api/actions/{action['id']}"), {"ok": True})
+        ledger = self._request("/api/ledger")
+        self.assertNotIn(action["id"], [row["id"] for row in ledger["open"]])
+        self.assertIsNotNone(self._request(f"/api/notes/{note['id']}"))
+
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._delete(f"/api/actions/{action['id']}")
+        self.assertEqual(error.exception.code, 404)
+
     def test_main_binds_to_configured_host(self):
         with patch.dict(os.environ, {"HOST": "0.0.0.0"}):
             with patch("app.create_server") as create:
@@ -151,6 +209,11 @@ class ServerTests(unittest.TestCase):
         if path == "/":
             return body
         return json.loads(body)
+
+    def _delete(self, path):
+        request = urllib.request.Request(self.base + path, method="DELETE")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read().decode("utf-8"))
 
 
 if __name__ == "__main__":

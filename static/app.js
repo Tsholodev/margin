@@ -2,12 +2,14 @@ const state = {
   view: "capture",
   filter: "all",
   project: "all",
+  status: "open",
   search: "",
   ledger: null,
-  showDone: false,
-  showDismissed: false,
+  notes: [],
+  editingAction: null,
   readInFlight: false,
   keepInFlight: false,
+  actionInFlight: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -50,6 +52,20 @@ $("ledger-search-clear").addEventListener("click", () => {
   $("ledger-search-clear").hidden = true;
   $("ledger-search").focus();
   renderLedger();
+});
+document.querySelectorAll(".status-filter").forEach((button) => {
+  button.addEventListener("click", () => {
+    state.status = button.dataset.status;
+    renderLedger();
+  });
+});
+$("new-action").addEventListener("click", () => openActionDialog());
+$("action-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveAction();
+});
+["close-action-dialog", "cancel-action"].forEach((id) => {
+  $(id).addEventListener("click", () => $("action-dialog").close());
 });
 document.querySelectorAll(".question-suggestion").forEach((button) => {
   button.addEventListener("click", () => {
@@ -201,6 +217,7 @@ async function keepNote() {
 
 async function refreshNotes() {
   const data = await get("/api/notes");
+  state.notes = data.notes;
   const box = $("note-list");
   box.replaceChildren();
   if (!data.notes.length) {
@@ -278,6 +295,9 @@ async function refreshLedger() {
   $("open-count").textContent = data.open.length ? data.open.length : "";
   $("open-total").textContent = data.open.length;
   $("done-total").textContent = data.done.length;
+  $("open-filter-count").textContent = data.open.length;
+  $("done-filter-count").textContent = data.done.length;
+  $("dismissed-filter-count").textContent = data.dismissed.length;
   $("headline").textContent = data.brief.headline;
   $("ledger-today").textContent = pretty(data.today);
   renderLedger();
@@ -287,29 +307,39 @@ function renderLedger() {
   const data = state.ledger;
   if (!data) return;
   renderFilters();
+  document.querySelectorAll(".status-filter").forEach((button) => {
+    const selected = button.dataset.status === state.status;
+    button.classList.toggle("is-on", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+  $("filters").hidden = state.status !== "open";
 
   const list = $("ledger-list");
   list.replaceChildren();
-  const rows = filtered(data.open);
+  const rows = filtered(data[state.status], state.status === "open");
   if (!rows.length) {
+    const messages = {
+      open: ["Nothing on the list yet", "Save a note or create an action to get started."],
+      done: ["No completed actions", "Actions you complete will appear here."],
+      dismissed: ["No dismissed actions", "Dismissed actions will appear here."],
+    };
     list.appendChild(emptyState(
-      data.open.length ? "No actions match these filters" : "Nothing on the list yet",
-      data.open.length ? "Try another search or clear a filter." : "Save a note from Capture and its next steps will appear here.",
+      state.status === "open" && data.open.length ? "No actions match these filters" : messages[state.status][0],
+      state.status === "open" && data.open.length ? "Try another search or clear a filter." : messages[state.status][1],
     ));
   }
 
   let pile = "";
   rows.forEach((action) => {
-    const label = pileLabel(action.pile);
-    if (!state.search && state.filter === "all" && state.project === "all" && label !== pile) {
-      pile = label;
-      list.appendChild(el("h2", "group", label));
+    if (state.status === "open") {
+      const label = pileLabel(action.pile);
+      if (!state.search && state.filter === "all" && state.project === "all" && label !== pile) {
+        pile = label;
+        list.appendChild(el("h2", "group", label));
+      }
     }
     list.appendChild(ledgerRow(action));
   });
-
-  renderExtra("done-block", data.done, "done", state.showDone);
-  renderExtra("dismissed-block", data.dismissed, "dismissed", state.showDismissed);
 }
 
 function renderFilters() {
@@ -349,13 +379,13 @@ function renderFilters() {
   });
 }
 
-function filtered(rows) {
+function filtered(rows, openOnly = false) {
   const order = { overdue: 0, today: 1, week: 2, later: 3, none: 4 };
   return rows.filter((action) => {
     if (state.project !== "all" && action.project !== state.project) return false;
-    if (state.filter === "yours" && !action.yours) return false;
-    if (state.filter === "waiting" && !action.waiting) return false;
-    if (state.filter === "soon" && !["today", "overdue", "week"].includes(action.pile)) return false;
+    if (openOnly && state.filter === "yours" && !action.yours) return false;
+    if (openOnly && state.filter === "waiting" && !action.waiting) return false;
+    if (openOnly && state.filter === "soon" && !["today", "overdue", "week"].includes(action.pile)) return false;
     if (state.search) {
       const searchable = [action.text, action.owner, action.project, action.note_title, action.source]
         .filter(Boolean)
@@ -364,15 +394,23 @@ function filtered(rows) {
       if (!searchable.includes(state.search)) return false;
     }
     return true;
-  }).sort((a, b) => (order[a.pile] - order[b.pile]) || (b.score - a.score));
+  }).sort((a, b) => {
+    if (!openOnly) return (a.due || "9999-99-99").localeCompare(b.due || "9999-99-99");
+    return (order[a.pile] - order[b.pile]) || (b.score - a.score);
+  });
 }
 
 function ledgerRow(action) {
   const card = el("article", `item ${action.pile}${action.yours ? " yours" : ""}${action.focus ? " focus" : ""}`);
-  const check = el("button", "check");
-  check.type = "button";
-  check.setAttribute("aria-label", `Mark ${action.text} done`);
-  check.addEventListener("click", () => changeAction(action.id, { status: "done" }, check, "Action marked complete."));
+  if (action.status === "open") {
+    const check = el("button", "check");
+    check.type = "button";
+    check.setAttribute("aria-label", `Mark ${action.text} done`);
+    check.addEventListener("click", () => changeAction(action.id, { status: "done" }, check, "Action marked complete."));
+    card.appendChild(check);
+  } else {
+    card.appendChild(el("span", `status-mark ${action.status}`, action.status === "done" ? "Done" : "Dismissed"));
+  }
 
   const body = document.createElement("div");
   const title = el("p", "task", action.text);
@@ -385,57 +423,117 @@ function ledgerRow(action) {
   if (action.source && action.source !== action.text) body.appendChild(el("p", "source", action.source));
 
   const tools = el("div", "item-tools");
-  const due = document.createElement("input");
-  due.type = "date";
-  due.className = "due-input";
-  due.value = action.due || "";
-  due.setAttribute("aria-label", `Due date for ${action.text}`);
-  due.addEventListener("change", () => changeAction(action.id, { due: due.value }, due, "Due date updated."));
-  const dismiss = el("button", "text-button", "Dismiss");
-  dismiss.type = "button";
-  dismiss.addEventListener("click", () => changeAction(action.id, { status: "dismissed" }, dismiss, "Action dismissed."));
-  tools.append(due, dismiss);
+  const edit = el("button", "text-button", "Edit");
+  edit.type = "button";
+  edit.addEventListener("click", () => openActionDialog(action));
+  tools.appendChild(edit);
+  if (action.status === "open") {
+    const due = document.createElement("input");
+    due.type = "date";
+    due.className = "due-input";
+    due.value = action.due || "";
+    due.setAttribute("aria-label", `Due date for ${action.text}`);
+    due.addEventListener("change", () => changeAction(action.id, { due: due.value }, due, "Due date updated."));
+    const dismiss = el("button", "text-button", "Dismiss");
+    dismiss.type = "button";
+    dismiss.addEventListener("click", () => changeAction(action.id, { status: "dismissed" }, dismiss, "Action dismissed."));
+    tools.append(due, dismiss);
+  } else {
+    const reopen = el("button", "text-button", "Reopen");
+    reopen.type = "button";
+    reopen.addEventListener("click", () => changeAction(action.id, { status: "open" }, reopen, "Action reopened."));
+    tools.appendChild(reopen);
+  }
+  const remove = el("button", "text-button", "Delete");
+  remove.type = "button";
+  remove.addEventListener("click", () => deleteAction(action, remove));
+  tools.appendChild(remove);
   body.appendChild(tools);
-  card.append(check, body);
+  card.appendChild(body);
   return card;
 }
 
-function renderExtra(id, rows, status, open) {
-  const box = $(id);
-  box.replaceChildren();
-  if (!rows.length) return;
+function openActionDialog(action = null) {
+  state.editingAction = action;
+  clearError("action-form-error");
+  $("action-form").reset();
+  $("action-dialog-title").textContent = action ? "Edit action" : "New action";
+  $("save-action").querySelector(".button-label").textContent = action ? "Save changes" : "Save action";
 
-  const label = status === "done" ? "Completed" : "Dismissed";
-  const section = el("section", "history-section");
-  const button = el("button", "history-toggle");
-  button.type = "button";
-  button.setAttribute("aria-expanded", String(open));
-  button.append(
-    el("span", "", `${label} (${rows.length})`),
-    el("span", "", open ? "Hide" : "Show"),
-  );
-  button.addEventListener("click", () => {
-    if (status === "done") state.showDone = !state.showDone;
-    else state.showDismissed = !state.showDismissed;
-    renderLedger();
+  const noteSelect = $("action-note");
+  noteSelect.replaceChildren();
+  noteSelect.appendChild(new Option("Choose a saved note", ""));
+  state.notes.forEach((note) => {
+    noteSelect.appendChild(new Option(note.title, note.id));
   });
-  section.appendChild(button);
-
-  if (open) {
-    const items = el("div", "history-items");
-    rows.forEach((action) => {
-      const card = el("article", "history-item");
-      card.appendChild(el("p", "task", action.text));
-      card.appendChild(metaLine(action));
-      const restore = el("button", "text-button", "Put back in open actions");
-      restore.type = "button";
-      restore.addEventListener("click", () => changeAction(action.id, { status: "open" }, restore, "Action restored."));
-      card.appendChild(restore);
-      items.appendChild(card);
-    });
-    section.appendChild(items);
+  noteSelect.disabled = Boolean(action);
+  if (action) {
+    noteSelect.value = String(action.note_id);
+    $("action-text").value = action.text;
+    $("action-owner").value = action.owner || "";
+    $("action-due").value = action.due || "";
+    $("action-urgent").checked = action.urgent;
   }
-  box.appendChild(section);
+  $("save-action").disabled = !state.notes.length;
+  if (!state.notes.length) {
+    showError("action-form-error", "Save a note first so this action has a source.");
+  }
+  $("action-dialog").showModal();
+  if (state.notes.length) $("action-text").focus();
+}
+
+async function saveAction() {
+  if (state.actionInFlight) return;
+  clearError("action-form-error");
+  const payload = {
+    text: $("action-text").value.trim(),
+    owner: $("action-owner").value.trim() || null,
+    due: $("action-due").value || null,
+    urgent: $("action-urgent").checked,
+  };
+  state.actionInFlight = true;
+  setBusy("save-action", true, "Saving…");
+  let saved = false;
+  try {
+    if (state.editingAction) {
+      await post(`/api/actions/${state.editingAction.id}`, payload);
+    } else {
+      payload.note_id = Number($("action-note").value);
+      await post("/api/actions", payload);
+    }
+    saved = true;
+    $("action-dialog").close();
+  } catch (error) {
+    showError("action-form-error", error.message);
+  } finally {
+    setBusy("save-action", false);
+    state.actionInFlight = false;
+  }
+  if (saved) {
+    try {
+      if (!state.editingAction) state.status = "open";
+      await Promise.all([refreshLedger(), refreshNotes()]);
+      setStatus("ledger-status", state.editingAction ? "Action updated." : "Action added.");
+    } catch (error) {
+      showError("ledger-error", `The action was saved, but the ledger could not refresh. ${error.message}`);
+    }
+  }
+}
+
+async function deleteAction(action, button) {
+  if (!window.confirm(`Delete “${action.text}” permanently?`)) return;
+  clearError("ledger-error");
+  button.disabled = true;
+  setStatus("ledger-status", "Deleting action…");
+  try {
+    await deleteRequest(`/api/actions/${action.id}`);
+    await Promise.all([refreshLedger(), refreshNotes()]);
+    setStatus("ledger-status", "Action deleted.");
+  } catch (error) {
+    button.disabled = false;
+    showError("ledger-error", error.message);
+    setStatus("ledger-status", "");
+  }
 }
 
 function actionCard(action, preview = false) {
@@ -619,6 +717,10 @@ async function post(url, body) {
     body: JSON.stringify(body),
   });
   return readResponse(response);
+}
+
+async function deleteRequest(url) {
+  return readResponse(await fetch(url, { method: "DELETE" }));
 }
 
 async function readResponse(response) {

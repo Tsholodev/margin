@@ -154,7 +154,13 @@
             <h1 id="ledger-heading">A clear view of what’s next.</h1>
             <p class="page-intro">Every commitment, gathered in one place and ordered by what needs attention.</p>
           </div>
-          <div class="ledger-summary-mark" aria-hidden="true"><span>Today</span><span class="summary-mark-line"></span><span id="ledger-today"></span></div>
+          <div class="ledger-heading-actions">
+            <div class="ledger-summary-mark" aria-hidden="true"><span>Today</span><span class="summary-mark-line"></span><span id="ledger-today"></span></div>
+            <button type="button" class="button button-primary" id="new-action">
+              <span class="button-label">New action</span>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+            </button>
+          </div>
         </header>
 
         <div class="surface ledger-overview">
@@ -170,6 +176,11 @@
 
         <p id="ledger-error" class="notice notice-error" role="alert" hidden></p>
         <p id="ledger-status" class="inline-status" role="status" aria-live="polite"></p>
+        <div id="status-filters" class="status-filters" role="group" aria-label="Filter actions by status">
+          <button type="button" class="status-filter is-on" data-status="open" aria-pressed="true">Open <span id="open-filter-count"></span></button>
+          <button type="button" class="status-filter" data-status="done" aria-pressed="false">Completed <span id="done-filter-count"></span></button>
+          <button type="button" class="status-filter" data-status="dismissed" aria-pressed="false">Dismissed <span id="dismissed-filter-count"></span></button>
+        </div>
         <div class="ledger-toolbar">
           <label class="search-field" for="ledger-search">
             <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
@@ -180,10 +191,6 @@
         </div>
         <div id="projects" class="project-list" role="group" aria-label="Filter by project"></div>
         <div id="ledger-list" class="ledger-list" aria-live="polite"></div>
-        <div class="history-sections">
-          <div id="done-block"></div>
-          <div id="dismissed-block"></div>
-        </div>
       </section>
 
       <section id="ask" class="page ask-page" aria-labelledby="ask-heading" hidden>
@@ -224,6 +231,46 @@
       </footer>
     </main>
   </div>
+  <dialog id="action-dialog" class="action-dialog" aria-labelledby="action-dialog-title">
+    <form id="action-form" class="dialog-form">
+      <div class="card-heading">
+        <div>
+          <p class="card-kicker">Ledger</p>
+          <h2 id="action-dialog-title">New action</h2>
+        </div>
+        <button type="button" class="dialog-close" id="close-action-dialog" aria-label="Close dialog">×</button>
+      </div>
+      <label class="field" for="action-note">
+        <span class="field-label">From saved note</span>
+        <select id="action-note" required></select>
+      </label>
+      <label class="field" for="action-text">
+        <span class="field-label">Action</span>
+        <input id="action-text" type="text" maxlength="500" required placeholder="What needs to be done?">
+      </label>
+      <div class="dialog-fields">
+        <label class="field" for="action-owner">
+          <span class="field-label">Owner <span class="optional">Optional</span></span>
+          <input id="action-owner" type="text" maxlength="80" placeholder="Name">
+        </label>
+        <label class="field" for="action-due">
+          <span class="field-label">Due date <span class="optional">Optional</span></span>
+          <input id="action-due" type="date">
+        </label>
+      </div>
+      <label class="priority-option" for="action-urgent">
+        <input id="action-urgent" type="checkbox">
+        <span>Mark as priority</span>
+      </label>
+      <p id="action-form-error" class="notice notice-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button button-quiet" id="cancel-action">Cancel</button>
+        <button type="submit" class="button button-primary" id="save-action">
+          <span class="button-label">Save action</span>
+        </button>
+      </div>
+    </form>
+  </dialog>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

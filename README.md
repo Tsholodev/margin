@@ -87,7 +87,7 @@ Any OpenAI-compatible chat endpoint works, including free tiers such as Groq. If
 - Put your name in the box at the top. Tasks assigned to you, and tasks the note gives to "I", are marked yours and sit a step higher than someone else's task on the same day.
 - Someone else's task stays visible, labelled "Waiting on", so it does not disappear and it does not clog the top.
 - A blocked chase or a hard date is flagged. A hard date months away does not jump the queue.
-- Tick a task when it is done. Dismiss a bad extraction. Change a date if the reader guessed wrong. Filter by yours, waiting, due soon, or project.
+- Create an action from a saved note, edit its wording, owner, due date, and priority, complete or reopen it, dismiss it, or delete it. Filter by open, completed, or dismissed status, and search or narrow open actions by owner, due soon, or project.
 
 **Ask.** Ask about the notes you have already kept. The answer is quoted from those notes, with the matching actions beside it. It will say when nothing matches, rather than invent a memory. With a model key, it may phrase the answer, and the quotes stay on the page.
 

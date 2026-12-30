@@ -216,12 +216,28 @@ class MarginApplication:
             if not self.store.delete_note(int(body.get("id") or 0)):
                 return _json_response(404, {"error": "No note with that id"})
             return _json_response(200, {"ok": True})
+        if method == "POST" and path == "/api/actions":
+            action = self.store.create_action(
+                body.get("note_id"),
+                body.get("text"),
+                body.get("owner"),
+                body.get("due"),
+                body.get("urgent", False),
+            )
+            if action is None:
+                return _json_response(404, {"error": "No note with that id"})
+            action.update(explain(action, date.today(), self.store.my_names()))
+            return _json_response(200, action)
         if method == "POST" and path.startswith("/api/actions/"):
             updated = self.store.update_action(_int_id(path), body)
             if updated is None:
                 return _json_response(404, {"error": "No action with that id"})
             updated.update(explain(updated, date.today(), self.store.my_names()))
             return _json_response(200, updated)
+        if method == "DELETE" and path.startswith("/api/actions/"):
+            if not self.store.delete_action(_int_id(path)):
+                return _json_response(404, {"error": "No action with that id"})
+            return _json_response(200, {"ok": True})
         if method == "POST" and path == "/api/ask":
             question = str(body.get("question") or "").strip()
             if not question:

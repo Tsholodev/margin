@@ -130,5 +130,7 @@ def _raw_chat(system: str, user: str) -> str | None:
 def _iso(value: str) -> bool:
     if len(value) != 10 or value[4] != "-" or value[7] != "-":
         return False
-    year, month, day = value.split("-")
-    return year.isdigit() and month.isdigit() and day.isdigit()
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
