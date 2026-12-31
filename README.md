@@ -2,9 +2,9 @@
 
 Margin is the desk I wanted for messy notes. I paste a meeting note, a voice-note transcript, or a brain dump. It gives me a short summary and the actions, with an owner and a due date when the note actually has them. Those actions stay in one ledger, ranked by what needs me first.
 
-It can run locally or as a hosted shared demo. No account or install is required
-for visitors to the hosted app. API/model configuration is optional and stays
-on the server.
+It runs as a Python and SQLite application, with individual accounts and
+account-scoped notes, actions, and preferences. Optional AI processing and
+account email delivery are configured on the server.
 
 ## Architecture
 
@@ -13,13 +13,15 @@ same host through relative `/api/...` URLs, so the page and API share an origin
 and need no CORS setup or separate frontend build. The backend uses Python's
 standard-library WSGI interface and SQLite.
 
-For a hosted demo, deploy the whole app as one Render web service. Its
+Deploy the whole app as one Render web service. Its
 `render.yaml` configures the app and health check. You can set the SQLite
 location with `MARGIN_DATA_DIR` or the complete database file path with
 `MARGIN_DB_PATH`. The free Render service uses ephemeral storage, so this
-database is not durable across restarts or deploys. Do not use this
-unauthenticated demo for private or sensitive notes: visitors to the live URL
-can read, add, change, and delete its data.
+database is not durable across restarts or deploys. Account access prevents
+other signed-in users from accessing your notes through the app; the database
+itself is still stored on the hosting provider, and free-tier data can be lost.
+Existing shared-demo notes are left unassigned during the account migration
+and are not shown to any account.
 
 ## Run it
 
@@ -32,6 +34,7 @@ python app.py
 Open http://127.0.0.1:5050
 
 On Windows, if `python` is not on your path, try `py -3 app.py`. Leave the window open. Notes are stored in `data/margin.db`, which is not part of the repository.
+Account creation and recovery require the SMTP settings described below.
 
 ## Deploy on Render
 
@@ -45,15 +48,30 @@ The Blueprint uses the Free plan in the Virginia region, binds to `0.0.0.0`,
 and uses Render's `PORT`. The build command runs the unit tests; the start
 command is `python app.py`. Free web services spin down after inactivity, and
 their filesystem is ephemeral: saved notes can be lost on restart or deploy.
-Treat this as a demo, not durable storage. To keep data, switch to a paid
-service with a persistent disk or move the app to PostgreSQL, reviewing
-Render's current database pricing before provisioning.
-
-The service is a public demo with no login: visitors can read, add, change, and
-delete the same notes. Use only sample or otherwise non-sensitive data unless
-authentication is added. Never commit `.env` or database files. `wsgi.py`
+Do not treat the hosted SQLite database as durable storage. A persistent disk
+or a different database would be needed for restart durability; neither is
+configured by this project. Never commit `.env` or database files. `wsgi.py`
 remains available as an optional WSGI entry point for other hosts; Render uses
 `app.py`.
+
+### Accounts and privacy
+
+Sign-up requires SMTP so Margin can send email-verification and password-reset
+links. Set `MARGIN_PUBLIC_URL`, `MARGIN_SMTP_HOST`, `MARGIN_SMTP_PORT`,
+`MARGIN_SMTP_USERNAME`, `MARGIN_SMTP_PASSWORD`, and `MARGIN_SMTP_FROM` in the
+hosting provider's environment settings. Use the actual HTTPS URL for
+`MARGIN_PUBLIC_URL`. These values are not needed to start the server, but
+account registration and recovery will not work until delivery is configured.
+For local development, copy `.env.example` to `.env` and add SMTP credentials;
+never commit those credentials.
+
+Passwords are stored as salted PBKDF2 hashes. Session cookies are HttpOnly,
+SameSite=Lax, and Secure on HTTPS requests; state-changing API requests require
+a session-bound CSRF token. Notes, actions, and personal settings are scoped
+to the signed-in account. Notes entered into AI processing may be sent to the
+configured model provider. Account email addresses are sent through the
+configured SMTP service. The app does not claim that hosted data is stored
+only on the user's computer.
 
 The public source repository is [Tsholodev/margin](https://github.com/Tsholodev/margin).
 
@@ -112,8 +130,8 @@ rule and kept the sample unchanged rather than tuning the input to flatter the
 reader.
 
 For the deployment-readiness pass, I used Copilot in VS Code to inspect the
-frontend/API connection, adapt the app to WSGI hosting, configure persistent
-SQLite storage, and add tests for the health endpoint and invalid dates. I ran
+frontend/API connection, adapt the app to WSGI hosting, configure the SQLite
+database path, and add tests for the health endpoint and invalid dates. I ran
 the Python test suite after the changes. AI suggestions were checked against
 the code and test results; they do not replace review of extraction quality or
 the privacy implications of hosting user notes.

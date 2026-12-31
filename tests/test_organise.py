@@ -1,5 +1,7 @@
+import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -7,15 +9,18 @@ import urllib.error
 import urllib.request
 from datetime import date
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 os.environ.pop("MARGIN_API_KEY", None)
 
 from app import PORT, create_server, database_path, main
 from margin.ask import answer
+from margin.auth import AuthError, AuthService, hash_password, verify_password
 from margin.brief import rank
 from margin.extract import parse_note
 from margin.llm import _iso
+from margin.store import Store
 
 TODAY = date(2026, 12, 17)
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +78,134 @@ class RankAndAskTests(unittest.TestCase):
         self.assertFalse(_iso("2026-2-03"))
 
 
+class AuthenticationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.store = Store(Path(self.tmp.name) / "margin.db")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_password_hash_and_verification(self):
+        encoded = hash_password("a-long-password-for-tests")
+        self.assertNotIn("a-long-password-for-tests", encoded)
+        self.assertTrue(verify_password("a-long-password-for-tests", encoded))
+        self.assertFalse(verify_password("incorrect-password", encoded))
+
+    def test_registration_can_retry_after_smtp_is_configured(self):
+        service = AuthService(self.store)
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(AuthError) as error:
+                service.register("retry@example.test", "a-secure-test-password", "test-ip")
+        self.assertEqual(error.exception.status, 503)
+        self.assertIsNone(self.store.get_user_by_email("retry@example.test")["verified_at"])
+
+        with patch.dict(
+            os.environ,
+            {
+                "MARGIN_PUBLIC_URL": "https://margin.example.test",
+                "MARGIN_SMTP_FROM": "hello@example.test",
+            },
+        ), patch("margin.auth._send_email") as send_email:
+            service.register("retry@example.test", "a-secure-test-password", "test-ip")
+        send_email.assert_called_once()
+
+    def test_verify_login_csrf_password_reset_and_logout(self):
+        service = AuthService(self.store)
+        smtp_env = {
+            "MARGIN_PUBLIC_URL": "https://margin.example.test",
+            "MARGIN_SMTP_FROM": "hello@example.test",
+        }
+        with patch.dict(os.environ, smtp_env), patch("margin.auth._send_email") as send_email:
+            service.register("owner@example.test", "a-secure-test-password", "test-ip")
+            verify_link = send_email.call_args.args[0].get_content().splitlines()[2]
+            verify_token = parse_qs(urlparse(verify_link).query)["verify"][0]
+            with self.assertRaises(AuthError) as unverified:
+                service.login("owner@example.test", "a-secure-test-password", "login-ip", False)
+            self.assertEqual(unverified.exception.status, 403)
+
+            service.verify_email(verify_token)
+            with self.assertRaises(AuthError) as invalid_password:
+                service.login("owner@example.test", "wrong-password", "login-ip", False)
+            self.assertEqual(invalid_password.exception.status, 401)
+            _, csrf, cookie = service.login(
+                "owner@example.test", "a-secure-test-password", "login-ip", True
+            )
+            cookie_header = cookie.split(";", 1)[0]
+            session, token = service.session(cookie_header)
+            self.assertIsNotNone(session)
+            self.assertTrue(cookie.endswith("Secure"))
+            self.assertTrue(service.csrf_valid(session, csrf))
+            self.assertFalse(service.csrf_valid(session, "not-the-csrf-token"))
+
+            service.request_password_reset("owner@example.test", "reset-ip")
+            reset_link = send_email.call_args.args[0].get_content().splitlines()[2]
+            reset_token = parse_qs(urlparse(reset_link).query)["reset"][0]
+            service.reset_password(reset_token, "a-different-secure-password")
+            self.assertIsNone(service.session(cookie_header)[0])
+            with self.assertRaises(AuthError):
+                service.reset_password(reset_token, "a-third-secure-password")
+            _, _, logout_cookie = service.login(
+                "owner@example.test", "a-different-secure-password", "login-ip", False
+            )
+            logout_header = logout_cookie.split(";", 1)[0]
+            _, logout_token = service.session(logout_header)
+            self.assertIsNotNone(logout_token)
+            service.logout(logout_token, True)
+            self.assertIsNone(service.session(logout_header)[0])
+
+            _, _, expired_cookie = service.login(
+                "owner@example.test", "a-different-secure-password", "login-ip", False
+            )
+            expired_header = expired_cookie.split(";", 1)[0]
+            _, expired_token = service.session(expired_header)
+            self.assertIsNotNone(expired_token)
+            with self.store._connect() as con:
+                con.execute(
+                    "UPDATE sessions SET expires_at = ? WHERE token_hash = ?",
+                    ("2000-01-01T00:00:00+00:00", hashlib.sha256(expired_token.encode()).hexdigest()),
+                )
+            self.assertIsNone(service.session(expired_header)[0])
+
+    def test_existing_unowned_notes_remain_unassigned_after_migration(self):
+        path = Path(self.tmp.name) / "legacy.db"
+        with sqlite3.connect(path) as con:
+            con.execute(
+                """
+                CREATE TABLE notes (
+                  id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+                  summary TEXT NOT NULL, project TEXT NOT NULL, engine TEXT NOT NULL,
+                  created_at TEXT NOT NULL
+                )
+                """
+            )
+            con.execute(
+                """
+                CREATE TABLE actions (
+                  id INTEGER PRIMARY KEY, note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                  text TEXT NOT NULL, owner TEXT, due TEXT, project TEXT,
+                  urgent INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open',
+                  source TEXT, created_at TEXT NOT NULL
+                )
+                """
+            )
+            con.execute(
+                "INSERT INTO notes VALUES (1, 'Legacy', 'old note', '', 'General', 'local', '2026-01-01')"
+            )
+            con.execute(
+                "INSERT INTO actions (note_id, text, project, created_at) VALUES (1, 'Legacy action', 'General', '2026-01-01')"
+            )
+        migrated = Store(path)
+        user_id = migrated.create_user("new@example.test", hash_password("a-secure-test-password"))
+        row = migrated.get_note(1, user_id)
+        self.assertIsNone(row)
+        self.assertEqual(migrated.all_actions(user_id), [])
+        with sqlite3.connect(path) as con:
+            self.assertIsNone(con.execute("SELECT user_id FROM notes WHERE id = 1").fetchone()[0])
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM notes").fetchone()[0], 1)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM actions").fetchone()[0], 1)
+
+
 class ServerTests(unittest.TestCase):
     def setUp(self):
         class FixedDate(date):
@@ -85,6 +218,15 @@ class ServerTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.httpd = create_server(Path(self.tmp.name) / "margin.db", "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.app = self.httpd.get_app()
+        self.user_id = self.app.store.create_user(
+            "owner@example.test", hash_password("a-secure-test-password")
+        )
+        self.app.store.verify_user(self.user_id)
+        _, self.csrf, cookie = self.app.auth.login(
+            "owner@example.test", "a-secure-test-password", "127.0.0.1", False
+        )
+        self.credentials = {"cookie": cookie.split(";", 1)[0], "csrf": self.csrf}
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
 
@@ -131,12 +273,75 @@ class ServerTests(unittest.TestCase):
                 request = urllib.request.Request(
                     self.base + f"/api/actions/{action_id}",
                     data=json.dumps(update).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "Cookie": self.credentials["cookie"],
+                        "X-CSRF-Token": self.credentials["csrf"],
+                    },
                 )
                 with self.assertRaises(urllib.error.HTTPError) as error:
                     urllib.request.urlopen(request, timeout=5)
                 self.assertEqual(error.exception.code, 400)
                 self.assertEqual(json.loads(error.exception.read()), {"error": "Could not read that request"})
+
+    def test_api_requires_authentication_and_csrf(self):
+        with self.assertRaises(urllib.error.HTTPError) as unauthenticated:
+            self._request("/api/ledger", credentials=None)
+        self.assertEqual(unauthenticated.exception.code, 401)
+
+        with self.assertRaises(urllib.error.HTTPError) as missing_csrf:
+            self._request("/api/settings", {"your_name": "Ari"}, csrf=False)
+        self.assertEqual(missing_csrf.exception.code, 403)
+
+    def test_login_endpoint_sets_session_cookie_and_bootstraps_csrf(self):
+        request = urllib.request.Request(
+            self.base + "/api/auth/login",
+            data=json.dumps(
+                {"email": "owner@example.test", "password": "a-secure-test-password"}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            login = json.loads(response.read().decode("utf-8"))
+            cookie = response.headers["Set-Cookie"]
+        self.assertTrue(login["authenticated"])
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Lax", cookie)
+        self.assertNotIn("Secure", cookie)
+
+        session_request = urllib.request.Request(
+            self.base + "/api/auth/session",
+            headers={"Cookie": cookie.split(";", 1)[0]},
+        )
+        with urllib.request.urlopen(session_request, timeout=5) as response:
+            session = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(session["authenticated"])
+        self.assertTrue(session["csrf_token"])
+
+    def test_notes_actions_and_settings_are_isolated_between_users(self):
+        note = self._request("/api/notes", {"text": load("01-northwind-standup.md")})
+        action_id = note["actions"][0]["id"]
+        second_id = self.app.store.create_user(
+            "second@example.test", hash_password("another-secure-password")
+        )
+        self.app.store.verify_user(second_id)
+        _, second_csrf, second_cookie = self.app.auth.login(
+            "second@example.test", "another-secure-password", "127.0.0.2", False
+        )
+        other = {"cookie": second_cookie.split(";", 1)[0], "csrf": second_csrf}
+
+        self._request("/api/settings", {"your_name": "Ari"})
+        self.assertEqual(self._request("/api/settings", credentials=other)["your_name"], "")
+        self.assertEqual(self._request("/api/notes", credentials=other)["notes"], [])
+        self.assertEqual(self._request("/api/ledger", credentials=other)["open"], [])
+        for path, payload in (
+            (f"/api/notes/{note['id']}", None),
+            (f"/api/actions/{action_id}", {"status": "done"}),
+        ):
+            with self.subTest(path=path):
+                with self.assertRaises(urllib.error.HTTPError) as denied:
+                    self._request(path, payload, credentials=other)
+                self.assertEqual(denied.exception.code, 404)
 
     def test_action_create_edit_complete_reopen_and_delete(self):
         note = self._request("/api/notes", {"text": load("01-northwind-standup.md")})
@@ -148,7 +353,11 @@ class ServerTests(unittest.TestCase):
                 request = urllib.request.Request(
                     self.base + "/api/actions",
                     data=json.dumps(invalid).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "Cookie": self.credentials["cookie"],
+                        "X-CSRF-Token": self.credentials["csrf"],
+                    },
                 )
                 with self.assertRaises(urllib.error.HTTPError) as error:
                     urllib.request.urlopen(request, timeout=5)
@@ -180,6 +389,12 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(completed["status"], "done")
         reopened = self._request(f"/api/actions/{action['id']}", {"status": "open"})
         self.assertEqual(reopened["status"], "open")
+        dismissed = self._request(f"/api/actions/{action['id']}", {"status": "dismissed"})
+        self.assertEqual(dismissed["status"], "dismissed")
+        ledger = self._request("/api/ledger")
+        self.assertIn(action["id"], [row["id"] for row in ledger["dismissed"]])
+        reopened = self._request(f"/api/actions/{action['id']}", {"status": "open"})
+        self.assertEqual(reopened["status"], "open")
 
         self.assertEqual(self._delete(f"/api/actions/{action['id']}"), {"ok": True})
         ledger = self._request("/api/ledger")
@@ -197,12 +412,17 @@ class ServerTests(unittest.TestCase):
                 main()
         create.assert_called_once_with(database_path(), "0.0.0.0", PORT)
 
-    def _request(self, path, payload=None):
+    def _request(self, path, payload=None, credentials="default", csrf=True):
         data = None
         headers = {}
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        credentials = self.credentials if credentials == "default" else credentials
+        if credentials:
+            headers["Cookie"] = credentials["cookie"]
+            if csrf:
+                headers["X-CSRF-Token"] = credentials["csrf"]
         request = urllib.request.Request(self.base + path, data=data, headers=headers)
         with urllib.request.urlopen(request, timeout=5) as response:
             body = response.read().decode("utf-8")
@@ -211,7 +431,14 @@ class ServerTests(unittest.TestCase):
         return json.loads(body)
 
     def _delete(self, path):
-        request = urllib.request.Request(self.base + path, method="DELETE")
+        request = urllib.request.Request(
+            self.base + path,
+            method="DELETE",
+            headers={
+                "Cookie": self.credentials["cookie"],
+                "X-CSRF-Token": self.credentials["csrf"],
+            },
+        )
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.loads(response.read().decode("utf-8"))
 

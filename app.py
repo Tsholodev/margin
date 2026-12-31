@@ -1,8 +1,8 @@
-"""Margin, a local desk for messy notes.
+"""Margin, a private workspace for turning notes into actions.
 
 Run: python app.py
-Then open the URL it prints. Nothing is sent off the machine unless you
-set MARGIN_API_KEY.
+Then open the URL it prints. Account verification and recovery require SMTP
+configuration; optional AI processing requires MARGIN_API_KEY.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from pathlib import Path
 from socketserver import ThreadingMixIn
 from wsgiref.simple_server import WSGIServer, WSGIRequestHandler, make_server
 
+from margin.auth import AuthError, AuthService
 from margin.ask import answer
 from margin.brief import brief_for, explain, rank
 from margin.extract import parse_note
@@ -60,10 +61,10 @@ def interpret(text: str, title: str = "", today: date | None = None) -> dict:
     return remote
 
 
-def ledger_payload(store: Store, today: date | None = None) -> dict:
+def ledger_payload(store: Store, user_id: int, today: date | None = None) -> dict:
     today = today or date.today()
-    names = store.my_names()
-    rows = store.all_actions()
+    names = store.my_names(user_id)
+    rows = store.all_actions(user_id)
     open_rows = rank([row for row in rows if row["status"] == "open"], today, names)
     done = [row for row in rows if row["status"] == "done"]
     dismissed = [row for row in rows if row["status"] == "dismissed"]
@@ -73,7 +74,7 @@ def ledger_payload(store: Store, today: date | None = None) -> dict:
         row["focus"] = row["id"] in focus_ids
     return {
         "today": today.isoformat(),
-        "your_name": store.get_setting("your_name", ""),
+        "your_name": store.get_setting("your_name", "", user_id),
         "engine": "model" if configured() else "local",
         "brief": brief_for(open_rows),
         "open": open_rows,
@@ -83,14 +84,14 @@ def ledger_payload(store: Store, today: date | None = None) -> dict:
     }
 
 
-def ask_payload(store: Store, question: str) -> dict:
-    notes = store.list_notes()
+def ask_payload(store: Store, user_id: int, question: str) -> dict:
+    notes = store.list_notes(user_id)
     full_notes = []
     for note in notes:
-        loaded = store.get_note(note["id"])
+        loaded = store.get_note(note["id"], user_id)
         if loaded:
             full_notes.append(loaded)
-    actions = store.all_actions()
+    actions = store.all_actions(user_id)
     local = answer(question, full_notes, actions)
     if configured() and (local["quotes"] or local["actions"]):
         try:
@@ -126,21 +127,63 @@ def database_path() -> Path:
 class MarginApplication:
     def __init__(self, store: Store):
         self.store = store
+        self.auth = AuthService(store)
 
     def __call__(self, environ: dict, start_response) -> list[bytes]:
         method = environ.get("REQUEST_METHOD", "GET").upper()
         path = environ.get("PATH_INFO", "/").rstrip("/") or "/"
         try:
             body = self._body(environ) if method == "POST" else {}
-            status, content_type, data = self._route(method, path, body)
+            session, session_token = self.auth.session(environ.get("HTTP_COOKIE", ""))
+            user_id = session["user_id"] if session else None
+            auth_public = {
+                ("GET", "/api/auth/session"),
+                ("POST", "/api/auth/register"),
+                ("POST", "/api/auth/login"),
+                ("POST", "/api/auth/verify"),
+                ("POST", "/api/auth/resend-verification"),
+                ("POST", "/api/auth/password-reset"),
+                ("POST", "/api/auth/reset-password"),
+            }
+            if path.startswith("/api/") and path not in {"/api/samples"} and (method, path) not in auth_public:
+                if session is None:
+                    status, content_type, data, extra_headers = _json_response(
+                        401, {"error": "Sign in to access your workspace."}
+                    )
+                elif method in {"POST", "PUT", "PATCH", "DELETE"} and not self.auth.csrf_valid(
+                    session, environ.get("HTTP_X_CSRF_TOKEN")
+                ):
+                    status, content_type, data, extra_headers = _json_response(
+                        403, {"error": "Your session expired. Refresh and try again."}
+                    )
+                else:
+                    status, content_type, data, extra_headers = self._route(
+                        method, path, body, user_id, session, session_token, environ
+                    )
+            else:
+                status, content_type, data, extra_headers = self._route(
+                    method, path, body, user_id, session, session_token, environ
+                )
         except OverflowError:
-            status, content_type, data = _json_response(400, {"error": "That note is too long"})
+            status, content_type, data, extra_headers = _json_response(400, {"error": "That note is too long"})
         except ValueError:
-            status, content_type, data = _json_response(400, {"error": "Could not read that request"})
+            status, content_type, data, extra_headers = _json_response(400, {"error": "Could not read that request"})
+        except AuthError as error:
+            status, content_type, data, extra_headers = _json_response(
+                error.status, {"error": str(error)}
+            )
         phrase = HTTPStatus(status).phrase
         start_response(
             f"{status} {phrase}",
-            [("Content-Type", content_type), ("Content-Length", str(len(data)))],
+            [
+                ("Content-Type", content_type),
+                ("Content-Length", str(len(data))),
+                ("Cache-Control", "no-store"),
+                ("X-Content-Type-Options", "nosniff"),
+                ("Referrer-Policy", "no-referrer"),
+                ("X-Frame-Options", "DENY"),
+                *extra_headers,
+            ],
         )
         return [data]
 
@@ -164,7 +207,16 @@ class MarginApplication:
             raise ValueError("Could not read that request")
         return data
 
-    def _route(self, method: str, path: str, body: dict) -> tuple[int, str, bytes]:
+    def _route(
+        self,
+        method: str,
+        path: str,
+        body: dict,
+        user_id: int | None,
+        session: dict | None,
+        session_token: str | None,
+        environ: dict,
+    ) -> tuple[int, str, bytes, list[tuple[str, str]]]:
         if method == "GET" and path == "/":
             return _file_response(ROOT / "templates" / "index.html", "text/html; charset=utf-8")
         if method == "GET" and path.startswith("/static/"):
@@ -180,12 +232,56 @@ class MarginApplication:
             return _json_response(200, {"ok": True})
         if method == "GET" and path == "/api/samples":
             return _json_response(200, {"samples": load_samples()})
+        if method == "GET" and path == "/api/auth/session":
+            if session is None or session_token is None:
+                return _json_response(200, {"authenticated": False})
+            csrf_token = self.auth.rotate_csrf(session_token)
+            return _json_response(
+                200,
+                {
+                    "authenticated": True,
+                    "user": {"id": session["user_id"], "email": session["email"]},
+                    "csrf_token": csrf_token,
+                },
+            )
+        if method == "POST" and path == "/api/auth/register":
+            self.auth.register(body.get("email"), body.get("password"), environ.get("REMOTE_ADDR", ""))
+            return _json_response(202, {"message": "If registration can proceed, a verification email will be sent."})
+        if method == "POST" and path == "/api/auth/login":
+            user, csrf_token, cookie = self.auth.login(
+                body.get("email"),
+                body.get("password"),
+                environ.get("REMOTE_ADDR", ""),
+                _is_secure(environ),
+            )
+            return _json_response(
+                200,
+                {"authenticated": True, "user": user, "csrf_token": csrf_token},
+                [("Set-Cookie", cookie)],
+            )
+        if method == "POST" and path == "/api/auth/verify":
+            self.auth.verify_email(body.get("token"))
+            return _json_response(200, {"message": "Email verified. You can now sign in."})
+        if method == "POST" and path == "/api/auth/resend-verification":
+            self.auth.resend_verification(body.get("email"), environ.get("REMOTE_ADDR", ""))
+            return _json_response(200, {"message": "If the account needs verification, an email will be sent."})
+        if method == "POST" and path == "/api/auth/password-reset":
+            self.auth.request_password_reset(body.get("email"), environ.get("REMOTE_ADDR", ""))
+            return _json_response(200, {"message": "If the account exists, a reset email will be sent."})
+        if method == "POST" and path == "/api/auth/reset-password":
+            self.auth.reset_password(body.get("token"), body.get("password"))
+            return _json_response(200, {"message": "Password reset. You can now sign in."})
+        if method == "POST" and path == "/api/auth/logout":
+            cookie = self.auth.logout(session_token, _is_secure(environ))
+            return _json_response(200, {"ok": True}, [("Set-Cookie", cookie)])
+        if user_id is None:
+            return _json_response(401, {"error": "Sign in to access your workspace."})
         if method == "GET" and path == "/api/ledger":
-            return _json_response(200, ledger_payload(self.store))
+            return _json_response(200, ledger_payload(self.store, user_id))
         if method == "GET" and path == "/api/notes":
-            return _json_response(200, {"notes": self.store.list_notes()})
+            return _json_response(200, {"notes": self.store.list_notes(user_id)})
         if method == "GET" and path.startswith("/api/notes/"):
-            note = self.store.get_note(_int_id(path))
+            note = self.store.get_note(_int_id(path), user_id)
             if note is None:
                 return _json_response(404, {"error": "No note with that id"})
             return _json_response(200, note)
@@ -193,13 +289,13 @@ class MarginApplication:
             return _json_response(
                 200,
                 {
-                    "your_name": self.store.get_setting("your_name", ""),
+                    "your_name": self.store.get_setting("your_name", "", user_id),
                     "engine": "model" if configured() else "local",
                 },
             )
         if method == "POST" and path == "/api/settings":
-            self.store.set_setting("your_name", str(body.get("your_name") or "").strip()[:80])
-            return _json_response(200, {"your_name": self.store.get_setting("your_name", "")})
+            self.store.set_setting("your_name", str(body.get("your_name") or "").strip()[:80], user_id)
+            return _json_response(200, {"your_name": self.store.get_setting("your_name", "", user_id)})
         if method == "POST" and path == "/api/parse":
             text = str(body.get("text") or "")
             if not text.strip():
@@ -210,39 +306,40 @@ class MarginApplication:
             if not text.strip():
                 return _json_response(400, {"error": "Paste a note first"})
             title = str(body.get("title") or "")
-            saved = self.store.add_note(interpret(text, title), text.strip())
+            saved = self.store.add_note(interpret(text, title), text.strip(), user_id)
             return _json_response(200, saved)
         if method == "POST" and path == "/api/notes/delete":
-            if not self.store.delete_note(int(body.get("id") or 0)):
+            if not self.store.delete_note(int(body.get("id") or 0), user_id):
                 return _json_response(404, {"error": "No note with that id"})
             return _json_response(200, {"ok": True})
         if method == "POST" and path == "/api/actions":
             action = self.store.create_action(
                 body.get("note_id"),
                 body.get("text"),
+                user_id,
                 body.get("owner"),
                 body.get("due"),
                 body.get("urgent", False),
             )
             if action is None:
                 return _json_response(404, {"error": "No note with that id"})
-            action.update(explain(action, date.today(), self.store.my_names()))
+            action.update(explain(action, date.today(), self.store.my_names(user_id)))
             return _json_response(200, action)
         if method == "POST" and path.startswith("/api/actions/"):
-            updated = self.store.update_action(_int_id(path), body)
+            updated = self.store.update_action(_int_id(path), body, user_id)
             if updated is None:
                 return _json_response(404, {"error": "No action with that id"})
-            updated.update(explain(updated, date.today(), self.store.my_names()))
+            updated.update(explain(updated, date.today(), self.store.my_names(user_id)))
             return _json_response(200, updated)
         if method == "DELETE" and path.startswith("/api/actions/"):
-            if not self.store.delete_action(_int_id(path)):
+            if not self.store.delete_action(_int_id(path), user_id):
                 return _json_response(404, {"error": "No action with that id"})
             return _json_response(200, {"ok": True})
         if method == "POST" and path == "/api/ask":
             question = str(body.get("question") or "").strip()
             if not question:
                 return _json_response(400, {"error": "Ask a question first"})
-            return _json_response(200, ask_payload(self.store, question))
+            return _json_response(200, ask_payload(self.store, user_id, question))
         return _json_response(404, {"error": "Not found"})
 
 
@@ -269,13 +366,22 @@ def create_server(db_path: str | Path, host: str = HOST, port: int = PORT):
     )
 
 
-def _json_response(status: int, payload: dict) -> tuple[int, str, bytes]:
+def _json_response(
+    status: int, payload: dict, headers: list[tuple[str, str]] | None = None
+) -> tuple[int, str, bytes, list[tuple[str, str]]]:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    return status, "application/json; charset=utf-8", data
+    return status, "application/json; charset=utf-8", data, headers or []
 
 
-def _file_response(path: Path, content_type: str) -> tuple[int, str, bytes]:
-    return 200, content_type, path.read_bytes()
+def _file_response(path: Path, content_type: str) -> tuple[int, str, bytes, list[tuple[str, str]]]:
+    return 200, content_type, path.read_bytes(), []
+
+
+def _is_secure(environ: dict) -> bool:
+    forwarded = environ.get("HTTP_X_FORWARDED_PROTO", "")
+    return environ.get("wsgi.url_scheme") == "https" or any(
+        value.strip().lower() == "https" for value in forwarded.split(",")
+    )
 
 
 def _int_id(path: str) -> int:
