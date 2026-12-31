@@ -182,6 +182,36 @@ class Store:
             return True
 
     def add_note(self, interpreted: dict, body: str, user_id: int) -> dict:
+        if not isinstance(interpreted, dict):
+            raise ValueError("Invalid note preview")
+        title = interpreted.get("title") or "Untitled note"
+        summary = interpreted.get("summary") or ""
+        project = interpreted.get("project") or "General"
+        engine = interpreted.get("engine") or "local"
+        if not all(isinstance(value, str) for value in (title, summary, project, engine)):
+            raise ValueError("Invalid note preview")
+        raw_actions = interpreted.get("actions") or []
+        if not isinstance(raw_actions, list):
+            raise ValueError("Invalid note actions")
+
+        actions = []
+        for action in raw_actions:
+            if not isinstance(action, dict):
+                raise ValueError("Invalid note action")
+            text = _action_text(action.get("text"))
+            owner = _owner(action.get("owner"))
+            due = _due_date(action.get("due"))
+            urgent = action.get("urgent", False)
+            action_project = action.get("project") or project
+            source = action.get("source") or text
+            if (
+                not isinstance(urgent, bool)
+                or not isinstance(action_project, str)
+                or not isinstance(source, str)
+            ):
+                raise ValueError("Invalid note action")
+            actions.append((text, owner, due, action_project, urgent, source))
+
         created = _now()
         with self._lock, self._connect() as con:
             cursor = con.execute(
@@ -191,16 +221,16 @@ class Store:
                 """,
                 (
                     user_id,
-                    interpreted.get("title") or "Untitled note",
+                    title,
                     body,
-                    interpreted.get("summary") or "",
-                    interpreted.get("project") or "General",
-                    interpreted.get("engine") or "local",
+                    summary,
+                    project,
+                    engine,
                     created,
                 ),
             )
             note_id = cursor.lastrowid
-            for action in interpreted.get("actions") or []:
+            for text, owner, due, action_project, urgent, source in actions:
                 con.execute(
                     """
                     INSERT INTO actions
@@ -209,12 +239,12 @@ class Store:
                     """,
                     (
                         note_id,
-                        action.get("text") or "",
-                        action.get("owner"),
-                        action.get("due"),
-                        action.get("project") or interpreted.get("project") or "General",
-                        1 if action.get("urgent") else 0,
-                        action.get("source") or action.get("text") or "",
+                        text,
+                        owner,
+                        due,
+                        action_project,
+                        1 if urgent else 0,
+                        source,
                         created,
                     ),
                 )

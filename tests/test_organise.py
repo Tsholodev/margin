@@ -240,6 +240,36 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(any("library" in item["text"].lower() for item in found["actions"]))
         self.assertEqual(found["engine"], "local")
 
+    def test_add_to_ledger_saves_the_preview_actions_for_the_signed_in_user(self):
+        text = load("01-northwind-standup.md")
+        preview = self._request("/api/parse", {"title": "", "text": text})
+        self.assertTrue(preview["actions"])
+
+        with patch("app.interpret", side_effect=AssertionError("note was parsed again")):
+            saved = self._request(
+                "/api/notes",
+                {
+                    "title": "",
+                    "text": text,
+                    "interpretation": preview,
+                },
+            )
+
+        self.assertEqual(len(saved["actions"]), len(preview["actions"]))
+        for expected, actual in zip(preview["actions"], saved["actions"]):
+            for field in ("text", "owner", "due", "project", "urgent", "source"):
+                self.assertEqual(actual[field], expected[field])
+
+        with self.app.store._connect() as con:
+            note_owner = con.execute(
+                "SELECT user_id FROM notes WHERE id = ?", (saved["id"],)
+            ).fetchone()["user_id"]
+        self.assertEqual(note_owner, self.user_id)
+
+        ledger = self._request("/api/ledger")
+        ledger_ids = {action["id"] for action in ledger["open"]}
+        self.assertTrue({action["id"] for action in saved["actions"]}.issubset(ledger_ids))
+
     def test_health_endpoint_and_invalid_due_date(self):
         health = self._request("/healthz")
         self.assertEqual(health, {"ok": True})

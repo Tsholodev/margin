@@ -6,6 +6,7 @@ const state = {
   search: "",
   ledger: null,
   notes: [],
+  preview: null,
   editingAction: null,
   readInFlight: false,
   keepInFlight: false,
@@ -32,6 +33,7 @@ $("note-form").addEventListener("submit", (event) => {
 $("keep").addEventListener("click", keepNote);
 $("clear-reading").addEventListener("click", () => {
   $("reading").hidden = true;
+  state.preview = null;
   setStatus("capture-status", "");
 });
 $("ask-btn").addEventListener("click", ask);
@@ -230,7 +232,7 @@ function renderSamples(samples) {
   });
 }
 
-function show(view) {
+function show(view, refresh = true) {
   if (!["capture", "ledger", "ask"].includes(view)) return;
   state.view = view;
   document.querySelectorAll(".view").forEach((button) => {
@@ -242,7 +244,7 @@ function show(view) {
   $("capture").hidden = view !== "capture";
   $("ledger").hidden = view !== "ledger";
   $("ask").hidden = view !== "ask";
-  if (view === "ledger") refreshLedger().catch((error) => {
+  if (view === "ledger" && refresh) refreshLedger().catch((error) => {
     showError("ledger-error", error.message);
   });
 }
@@ -275,6 +277,11 @@ async function readNote() {
 }
 
 function renderReading(parsed, originalText) {
+  state.preview = {
+    title: $("title").value,
+    text: originalText,
+    interpretation: parsed,
+  };
   $("reading").hidden = false;
   $("engine").textContent = parsed.engine.startsWith("model")
     ? "Model-assisted reading"
@@ -299,8 +306,12 @@ function renderReading(parsed, originalText) {
 async function keepNote() {
   if (state.keepInFlight) return;
   clearError("form-error");
-  const text = $("note").value;
-  if (!text.trim()) {
+  clearError("ledger-error");
+  if (!state.preview) {
+    showError("form-error", "Read the note before adding it to the ledger.");
+    return;
+  }
+  if (!state.preview.text.trim()) {
     showError("form-error", "Add a note before saving it.");
     $("note").focus();
     return;
@@ -309,30 +320,43 @@ async function keepNote() {
   state.keepInFlight = true;
   setBusy("keep", true, "Saving note…");
   setStatus("capture-status", "Saving your note and its actions…");
-  let saved;
   try {
-    saved = await post("/api/notes", { title: $("title").value, text });
+    const saved = await post("/api/notes", {
+      title: state.preview.title,
+      text: state.preview.text,
+      interpretation: state.preview.interpretation,
+    });
+
+    $("reading").hidden = true;
+    state.preview = null;
+    $("note").value = "";
+    $("title").value = "";
+    updateNoteCount();
+    state.status = "open";
+    state.filter = "all";
+    state.project = "all";
+    state.search = "";
+    $("ledger-search").value = "";
+    $("ledger-search-clear").hidden = true;
+    show("ledger", false);
+
+    await Promise.all([refreshNotes(), refreshLedger()]);
+    setStatus(
+      "ledger-status",
+      saved.actions.length
+        ? `Saved “${saved.title}” and added ${saved.actions.length} ${saved.actions.length === 1 ? "action" : "actions"}.`
+        : `Saved “${saved.title}”; no next steps were found.`,
+    );
   } catch (error) {
-    showError("form-error", error.message);
-    setStatus("capture-status", "");
+    if (state.preview) {
+      showError("form-error", error.message);
+      setStatus("capture-status", "");
+    } else {
+      showError("ledger-error", `The note was saved, but the workspace could not refresh. ${error.message}`);
+    }
+  } finally {
     setBusy("keep", false);
     state.keepInFlight = false;
-    return;
-  }
-
-  $("reading").hidden = true;
-  $("note").value = "";
-  $("title").value = "";
-  updateNoteCount();
-  setStatus("capture-status", `“${saved.title}” is in the ledger.`);
-  setBusy("keep", false);
-  state.keepInFlight = false;
-  show("ledger");
-
-  try {
-    await Promise.all([refreshNotes(), refreshLedger()]);
-  } catch (error) {
-    showError("app-error", `The note was saved, but the workspace could not refresh. ${error.message}`);
   }
 }
 
@@ -768,6 +792,7 @@ function updateNoteCount() {
 function invalidateReading() {
   if ($("reading").hidden) return;
   $("reading").hidden = true;
+  state.preview = null;
   setStatus("capture-status", "The note changed. Read it again to refresh the preview.");
 }
 

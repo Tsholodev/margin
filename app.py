@@ -289,7 +289,17 @@ class MarginApplication:
             if not text.strip():
                 return _json_response(400, {"error": "Paste a note first"})
             title = str(body.get("title") or "")
-            saved = self.store.add_note(interpret(text, title), text.strip(), user_id)
+            interpretation = body.get("interpretation")
+            if interpretation is None:
+                interpretation = interpret(text, title)
+            elif not isinstance(interpretation, dict) or not isinstance(
+                interpretation.get("actions"), list
+            ):
+                return _json_response(
+                    400,
+                    {"error": "The note preview is invalid. Read the note again."},
+                )
+            saved = self.store.add_note(interpretation, text.strip(), user_id)
             return _json_response(200, saved)
         if method == "POST" and path == "/api/notes/delete":
             if not self.store.delete_note(int(body.get("id") or 0), user_id):
