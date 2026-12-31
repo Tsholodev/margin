@@ -11,7 +11,6 @@ const state = {
   keepInFlight: false,
   actionInFlight: false,
   csrfToken: "",
-  resetToken: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -24,9 +23,6 @@ document.querySelectorAll("[data-auth-show]").forEach((button) => {
 });
 $("login-form").addEventListener("submit", login);
 $("register-form").addEventListener("submit", register);
-$("forgot-form").addEventListener("submit", requestPasswordReset);
-$("reset-form").addEventListener("submit", resetPassword);
-$("resend-verification").addEventListener("click", resendVerification);
 $("sign-out").addEventListener("click", signOut);
 
 $("note-form").addEventListener("submit", (event) => {
@@ -89,26 +85,6 @@ updateNoteCount();
 boot();
 
 async function boot() {
-  const params = new URLSearchParams(window.location.search);
-  const verificationToken = params.get("verify");
-  const resetToken = params.get("reset");
-  if (verificationToken) {
-    window.history.replaceState({}, "", window.location.pathname);
-    try {
-      const result = await authPost("/api/auth/verify", { token: verificationToken });
-      showAuthView("login");
-      setAuthStatus(result.message);
-    } catch (error) {
-      showAuthError(error.message);
-      showAuthView("login");
-    }
-    return;
-  }
-  if (resetToken) {
-    state.resetToken = resetToken;
-    window.history.replaceState({}, "", window.location.pathname);
-    showAuthView("reset");
-  }
   try {
     const session = await get("/api/auth/session");
     if (!session.authenticated) return;
@@ -133,11 +109,8 @@ function showAuthView(view) {
   const headings = {
     login: "A little more clarity, every day.",
     register: "Make room for what matters.",
-    forgot: "Get back into your workspace.",
-    reset: "Choose a new password.",
   };
   $("auth-heading").textContent = headings[view] || headings.login;
-  $("resend-verification").hidden = true;
   clearAuthError();
   setAuthStatus("");
 }
@@ -146,7 +119,6 @@ async function login(event) {
   event.preventDefault();
   setAuthStatus("");
   clearAuthError();
-  $("resend-verification").hidden = true;
   const button = $("login-form").querySelector('[type="submit"]');
   setFormBusy(button, true, "Signing in…");
   try {
@@ -159,7 +131,6 @@ async function login(event) {
     await bootWorkspace();
   } catch (error) {
     showAuthError(error.message);
-    if (error.status === 403) $("resend-verification").hidden = false;
   } finally {
     setFormBusy(button, false);
   }
@@ -180,59 +151,6 @@ async function register(event) {
     $("login-email").value = $("register-email").value;
     setAuthStatus(result.message);
     $("register-form").reset();
-  } catch (error) {
-    showAuthError(error.message);
-  } finally {
-    setFormBusy(button, false);
-  }
-}
-
-async function resendVerification() {
-  clearAuthError();
-  setAuthStatus("");
-  try {
-    const result = await authPost("/api/auth/resend-verification", {
-      email: $("login-email").value,
-    });
-    setAuthStatus(result.message);
-  } catch (error) {
-    showAuthError(error.message);
-  }
-}
-
-async function requestPasswordReset(event) {
-  event.preventDefault();
-  clearAuthError();
-  setAuthStatus("");
-  const button = $("forgot-form").querySelector('[type="submit"]');
-  setFormBusy(button, true, "Sending link…");
-  try {
-    const result = await authPost("/api/auth/password-reset", {
-      email: $("forgot-email").value,
-    });
-    setAuthStatus(result.message);
-  } catch (error) {
-    showAuthError(error.message);
-  } finally {
-    setFormBusy(button, false);
-  }
-}
-
-async function resetPassword(event) {
-  event.preventDefault();
-  clearAuthError();
-  setAuthStatus("");
-  const button = $("reset-form").querySelector('[type="submit"]');
-  setFormBusy(button, true, "Resetting password…");
-  try {
-    const result = await authPost("/api/auth/reset-password", {
-      token: state.resetToken,
-      password: $("reset-password").value,
-    });
-    state.resetToken = "";
-    $("reset-form").reset();
-    showAuthView("login");
-    setAuthStatus(result.message);
   } catch (error) {
     showAuthError(error.message);
   } finally {

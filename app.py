@@ -1,8 +1,7 @@
 """Margin, a private workspace for turning notes into actions.
 
 Run: python app.py
-Then open the URL it prints. Account verification and recovery require SMTP
-configuration; optional AI processing requires MARGIN_API_KEY.
+Then open the URL it prints. Optional AI processing requires MARGIN_API_KEY.
 """
 
 from __future__ import annotations
@@ -140,10 +139,6 @@ class MarginApplication:
                 ("GET", "/api/auth/session"),
                 ("POST", "/api/auth/register"),
                 ("POST", "/api/auth/login"),
-                ("POST", "/api/auth/verify"),
-                ("POST", "/api/auth/resend-verification"),
-                ("POST", "/api/auth/password-reset"),
-                ("POST", "/api/auth/reset-password"),
             }
             if path.startswith("/api/") and path not in {"/api/samples"} and (method, path) not in auth_public:
                 if session is None:
@@ -246,7 +241,7 @@ class MarginApplication:
             )
         if method == "POST" and path == "/api/auth/register":
             self.auth.register(body.get("email"), body.get("password"), environ.get("REMOTE_ADDR", ""))
-            return _json_response(202, {"message": "If registration can proceed, a verification email will be sent."})
+            return _json_response(202, {"message": "Account is ready. You can now sign in."})
         if method == "POST" and path == "/api/auth/login":
             user, csrf_token, cookie = self.auth.login(
                 body.get("email"),
@@ -259,18 +254,6 @@ class MarginApplication:
                 {"authenticated": True, "user": user, "csrf_token": csrf_token},
                 [("Set-Cookie", cookie)],
             )
-        if method == "POST" and path == "/api/auth/verify":
-            self.auth.verify_email(body.get("token"))
-            return _json_response(200, {"message": "Email verified. You can now sign in."})
-        if method == "POST" and path == "/api/auth/resend-verification":
-            self.auth.resend_verification(body.get("email"), environ.get("REMOTE_ADDR", ""))
-            return _json_response(200, {"message": "If the account needs verification, an email will be sent."})
-        if method == "POST" and path == "/api/auth/password-reset":
-            self.auth.request_password_reset(body.get("email"), environ.get("REMOTE_ADDR", ""))
-            return _json_response(200, {"message": "If the account exists, a reset email will be sent."})
-        if method == "POST" and path == "/api/auth/reset-password":
-            self.auth.reset_password(body.get("token"), body.get("password"))
-            return _json_response(200, {"message": "Password reset. You can now sign in."})
         if method == "POST" and path == "/api/auth/logout":
             cookie = self.auth.logout(session_token, _is_secure(environ))
             return _json_response(200, {"ok": True}, [("Set-Cookie", cookie)])

@@ -111,38 +111,10 @@ class Store:
             row = con.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
         return dict(row) if row else None
 
-    def verify_user(self, user_id: int) -> None:
-        with self._lock, self._connect() as con:
-            con.execute("UPDATE users SET verified_at = ? WHERE id = ?", (_now(), user_id))
-
     def update_password(self, user_id: int, password_hash: str) -> None:
         with self._lock, self._connect() as con:
             con.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
             con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
-
-    def create_auth_token(
-        self, user_id: int, token_hash: str, purpose: str, expires_at: str
-    ) -> None:
-        with self._lock, self._connect() as con:
-            con.execute("DELETE FROM auth_tokens WHERE user_id = ? AND purpose = ?", (user_id, purpose))
-            con.execute(
-                """
-                INSERT INTO auth_tokens (token_hash, user_id, purpose, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (token_hash, user_id, purpose, expires_at, _now()),
-            )
-
-    def consume_auth_token(self, token_hash: str, purpose: str) -> int | None:
-        with self._lock, self._connect() as con:
-            row = con.execute(
-                "SELECT user_id, expires_at FROM auth_tokens WHERE token_hash = ? AND purpose = ?",
-                (token_hash, purpose),
-            ).fetchone()
-            con.execute("DELETE FROM auth_tokens WHERE token_hash = ?", (token_hash,))
-        if row is None or row["expires_at"] <= _now():
-            return None
-        return row["user_id"]
 
     def create_session(
         self, user_id: int, token_hash: str, csrf_hash: str, expires_at: str
@@ -169,7 +141,7 @@ class Store:
                 """
                 SELECT s.user_id, s.csrf_hash, s.expires_at, u.email
                 FROM sessions s JOIN users u ON u.id = s.user_id
-                WHERE s.token_hash = ? AND u.verified_at IS NOT NULL
+                WHERE s.token_hash = ?
                 """,
                 (token_hash,),
             ).fetchone()

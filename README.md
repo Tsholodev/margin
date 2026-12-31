@@ -3,8 +3,8 @@
 Margin is the desk I wanted for messy notes. I paste a meeting note, a voice-note transcript, or a brain dump. It gives me a short summary and the actions, with an owner and a due date when the note actually has them. Those actions stay in one ledger, ranked by what needs me first.
 
 It runs as a Python and SQLite application, with individual accounts and
-account-scoped notes, actions, and preferences. Optional AI processing and
-account email delivery are configured on the server.
+account-scoped notes, actions, and preferences. Optional AI processing is
+configured on the server.
 
 ## Architecture
 
@@ -34,7 +34,6 @@ python app.py
 Open http://127.0.0.1:5050
 
 On Windows, if `python` is not on your path, try `py -3 app.py`. Leave the window open. Notes are stored in `data/margin.db`, which is not part of the repository.
-Account creation and recovery require the SMTP settings described below.
 
 ## Deploy on Render
 
@@ -56,22 +55,13 @@ remains available as an optional WSGI entry point for other hosts; Render uses
 
 ### Accounts and privacy
 
-Sign-up requires SMTP so Margin can send email-verification and password-reset
-links. Set `MARGIN_PUBLIC_URL`, `MARGIN_SMTP_HOST`, `MARGIN_SMTP_PORT`,
-`MARGIN_SMTP_USERNAME`, `MARGIN_SMTP_PASSWORD`, and `MARGIN_SMTP_FROM` in the
-hosting provider's environment settings. Use the actual HTTPS URL for
-`MARGIN_PUBLIC_URL`. These values are not needed to start the server, but
-account registration and recovery will not work until delivery is configured.
-For local development, copy `.env.example` to `.env` and add SMTP credentials;
-never commit those credentials.
-
 Passwords are stored as salted PBKDF2 hashes. Session cookies are HttpOnly,
 SameSite=Lax, and Secure on HTTPS requests; state-changing API requests require
 a session-bound CSRF token. Notes, actions, and personal settings are scoped
-to the signed-in account. Notes entered into AI processing may be sent to the
-configured model provider. Account email addresses are sent through the
-configured SMTP service. The app does not claim that hosted data is stored
-only on the user's computer.
+to the signed-in account. Email addresses are not verified, and the app has no
+email-based password recovery; users must keep their passwords safe. Notes
+entered into AI processing may be sent to the configured model provider. The
+app does not claim that hosted data is stored only on the user's computer.
 
 The public source repository is [Tsholodev/margin](https://github.com/Tsholodev/margin).
 

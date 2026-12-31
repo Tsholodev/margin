@@ -9,14 +9,13 @@ import urllib.error
 import urllib.request
 from datetime import date
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 os.environ.pop("MARGIN_API_KEY", None)
 
 from app import PORT, create_server, database_path, main
 from margin.ask import answer
-from margin.auth import AuthError, AuthService, hash_password, verify_password
+from margin.auth import AuthService, hash_password, verify_password
 from margin.brief import rank
 from margin.extract import parse_note
 from margin.llm import _iso
@@ -92,80 +91,56 @@ class AuthenticationTests(unittest.TestCase):
         self.assertTrue(verify_password("a-long-password-for-tests", encoded))
         self.assertFalse(verify_password("incorrect-password", encoded))
 
-    def test_registration_can_retry_after_smtp_is_configured(self):
+    def test_registration_persists_and_login_logout_need_no_email(self):
         service = AuthService(self.store)
+        password = "a-secure-test-password"
         with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaises(AuthError) as error:
-                service.register("retry@example.test", "a-secure-test-password", "test-ip")
-        self.assertEqual(error.exception.status, 503)
-        self.assertIsNone(self.store.get_user_by_email("retry@example.test")["verified_at"])
+            service.register("owner@example.test", password, "test-ip")
+            stored = self.store.get_user_by_email("owner@example.test")
+            self.assertIsNotNone(stored)
+            self.assertNotEqual(stored["password_hash"], password)
+            self.assertTrue(verify_password(password, stored["password_hash"]))
+            self.assertEqual(
+                Store(self.store.path).get_user_by_email("owner@example.test")["password_hash"],
+                stored["password_hash"],
+            )
+            self.assertIsNone(stored["verified_at"])
 
-        with patch.dict(
-            os.environ,
-            {
-                "MARGIN_PUBLIC_URL": "https://margin.example.test",
-                "MARGIN_SMTP_FROM": "hello@example.test",
-            },
-        ), patch("margin.auth._send_email") as send_email:
-            service.register("retry@example.test", "a-secure-test-password", "test-ip")
-        send_email.assert_called_once()
+            service.register("owner@example.test", "another-secure-password", "test-ip")
+            self.assertEqual(
+                self.store.get_user_by_email("owner@example.test")["password_hash"],
+                stored["password_hash"],
+            )
 
-    def test_verify_login_csrf_password_reset_and_logout(self):
-        service = AuthService(self.store)
-        smtp_env = {
-            "MARGIN_PUBLIC_URL": "https://margin.example.test",
-            "MARGIN_SMTP_FROM": "hello@example.test",
-        }
-        with patch.dict(os.environ, smtp_env), patch("margin.auth._send_email") as send_email:
-            service.register("owner@example.test", "a-secure-test-password", "test-ip")
-            verify_link = send_email.call_args.args[0].get_content().splitlines()[2]
-            verify_token = parse_qs(urlparse(verify_link).query)["verify"][0]
-            with self.assertRaises(AuthError) as unverified:
-                service.login("owner@example.test", "a-secure-test-password", "login-ip", False)
-            self.assertEqual(unverified.exception.status, 403)
-
-            service.verify_email(verify_token)
-            with self.assertRaises(AuthError) as invalid_password:
-                service.login("owner@example.test", "wrong-password", "login-ip", False)
-            self.assertEqual(invalid_password.exception.status, 401)
             _, csrf, cookie = service.login(
-                "owner@example.test", "a-secure-test-password", "login-ip", True
+                "owner@example.test", password, "login-ip", True
             )
             cookie_header = cookie.split(";", 1)[0]
             session, token = service.session(cookie_header)
             self.assertIsNotNone(session)
             self.assertTrue(cookie.endswith("Secure"))
+            self.assertIn("HttpOnly", cookie)
+            self.assertIn("SameSite=Lax", cookie)
             self.assertTrue(service.csrf_valid(session, csrf))
-            self.assertFalse(service.csrf_valid(session, "not-the-csrf-token"))
 
-            service.request_password_reset("owner@example.test", "reset-ip")
-            reset_link = send_email.call_args.args[0].get_content().splitlines()[2]
-            reset_token = parse_qs(urlparse(reset_link).query)["reset"][0]
-            service.reset_password(reset_token, "a-different-secure-password")
+            logout_cookie = service.logout(token, True)
+            self.assertIn("Max-Age=0", logout_cookie)
             self.assertIsNone(service.session(cookie_header)[0])
-            with self.assertRaises(AuthError):
-                service.reset_password(reset_token, "a-third-secure-password")
-            _, _, logout_cookie = service.login(
-                "owner@example.test", "a-different-secure-password", "login-ip", False
-            )
-            logout_header = logout_cookie.split(";", 1)[0]
-            _, logout_token = service.session(logout_header)
-            self.assertIsNotNone(logout_token)
-            service.logout(logout_token, True)
-            self.assertIsNone(service.session(logout_header)[0])
 
-            _, _, expired_cookie = service.login(
-                "owner@example.test", "a-different-secure-password", "login-ip", False
+    def test_expired_session_is_rejected(self):
+        service = AuthService(self.store)
+        password = "a-secure-test-password"
+        service.register("owner@example.test", password, "register-ip")
+        _, _, cookie = service.login("owner@example.test", password, "login-ip", False)
+        cookie_header = cookie.split(";", 1)[0]
+        _, token = service.session(cookie_header)
+        self.assertIsNotNone(token)
+        with self.store._connect() as con:
+            con.execute(
+                "UPDATE sessions SET expires_at = ? WHERE token_hash = ?",
+                ("2000-01-01T00:00:00+00:00", hashlib.sha256(token.encode()).hexdigest()),
             )
-            expired_header = expired_cookie.split(";", 1)[0]
-            _, expired_token = service.session(expired_header)
-            self.assertIsNotNone(expired_token)
-            with self.store._connect() as con:
-                con.execute(
-                    "UPDATE sessions SET expires_at = ? WHERE token_hash = ?",
-                    ("2000-01-01T00:00:00+00:00", hashlib.sha256(expired_token.encode()).hexdigest()),
-                )
-            self.assertIsNone(service.session(expired_header)[0])
+        self.assertIsNone(service.session(cookie_header)[0])
 
     def test_existing_unowned_notes_remain_unassigned_after_migration(self):
         path = Path(self.tmp.name) / "legacy.db"
@@ -222,7 +197,6 @@ class ServerTests(unittest.TestCase):
         self.user_id = self.app.store.create_user(
             "owner@example.test", hash_password("a-secure-test-password")
         )
-        self.app.store.verify_user(self.user_id)
         _, self.csrf, cookie = self.app.auth.login(
             "owner@example.test", "a-secure-test-password", "127.0.0.1", False
         )
@@ -297,6 +271,59 @@ class ServerTests(unittest.TestCase):
             self._request("/api/settings", {"your_name": "Ari"}, csrf=False)
         self.assertEqual(missing_csrf.exception.code, 403)
 
+    def test_registration_login_logout_without_email_service(self):
+        password = "a-secure-registration-password"
+        registered = self._request(
+            "/api/auth/register",
+            {"email": "new@example.test", "password": password},
+            credentials=None,
+        )
+        self.assertEqual(registered["message"], "Account is ready. You can now sign in.")
+        user = self.app.store.get_user_by_email("new@example.test")
+        self.assertIsNotNone(user)
+        self.assertTrue(verify_password(password, user["password_hash"]))
+        self.assertIsNone(user["verified_at"])
+
+        request = urllib.request.Request(
+            self.base + "/api/auth/login",
+            data=json.dumps(
+                {"email": "new@example.test", "password": password}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            login = json.loads(response.read().decode("utf-8"))
+            cookie = response.headers["Set-Cookie"]
+        self.assertTrue(login["authenticated"])
+
+        session_request = urllib.request.Request(
+            self.base + "/api/auth/session",
+            headers={"Cookie": cookie.split(";", 1)[0]},
+        )
+        with urllib.request.urlopen(session_request, timeout=5) as response:
+            session = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(session["authenticated"])
+
+        logout_request = urllib.request.Request(
+            self.base + "/api/auth/logout",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "Cookie": cookie.split(";", 1)[0],
+                "X-CSRF-Token": session["csrf_token"],
+            },
+        )
+        with urllib.request.urlopen(logout_request, timeout=5) as response:
+            logout_cookie = response.headers["Set-Cookie"]
+        self.assertIn("Max-Age=0", logout_cookie)
+
+        with urllib.request.urlopen(session_request, timeout=5) as response:
+            session = json.loads(response.read().decode("utf-8"))
+        self.assertFalse(session["authenticated"])
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self._request("/api/ledger", credentials=None)
+        self.assertEqual(denied.exception.code, 401)
+
     def test_login_endpoint_sets_session_cookie_and_bootstraps_csrf(self):
         request = urllib.request.Request(
             self.base + "/api/auth/login",
@@ -328,7 +355,6 @@ class ServerTests(unittest.TestCase):
         second_id = self.app.store.create_user(
             "second@example.test", hash_password("another-secure-password")
         )
-        self.app.store.verify_user(second_id)
         _, second_csrf, second_cookie = self.app.auth.login(
             "second@example.test", "another-secure-password", "127.0.0.2", False
         )

@@ -1,18 +1,14 @@
-"""Local account authentication and email-based account recovery."""
+"""Local account authentication."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
-import os
 import re
 import secrets
-import smtplib
 import sqlite3
-import ssl
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import quote
 
@@ -42,16 +38,13 @@ class AuthService:
         password = _validate_password(password)
         existing = self.store.get_user_by_email(normalized)
         if existing:
-            if existing["verified_at"] is None:
-                self._send_token(existing["id"], "verify", normalized)
             return
         try:
-            user_id = self.store.create_user(normalized, hash_password(password))
+            self.store.create_user(normalized, hash_password(password))
         except sqlite3.IntegrityError:
             if self.store.get_user_by_email(normalized):
                 return
             raise
-        self._send_token(user_id, "verify", normalized)
 
     def login(self, email: object, password: object, remote_addr: str, secure: bool) -> tuple[dict, str, str]:
         normalized = _email(email)
@@ -65,8 +58,6 @@ class AuthService:
         password_matches = verify_password(candidate, encoded)
         if not user or not password_matches:
             raise AuthError(401, "Email or password is incorrect.")
-        if user["verified_at"] is None:
-            raise AuthError(403, "Verify your email before signing in.")
         token = _random_token()
         csrf_token = _random_token()
         expires_at = _iso_after(days=SESSION_DAYS)
@@ -104,35 +95,6 @@ class AuthService:
             self.store.delete_session(_digest(token))
         return self.session_cookie("", secure, 0)
 
-    def verify_email(self, token: object) -> None:
-        user_id = self.store.consume_auth_token(_digest(_token(token)), "verify")
-        if user_id is None:
-            raise AuthError(400, "This verification link is invalid or expired.")
-        self.store.verify_user(user_id)
-
-    def resend_verification(self, email: object, remote_addr: str) -> None:
-        normalized = _email(email)
-        if not self._rate_allowed("verify-ip", remote_addr, 5, 3600):
-            raise AuthError(429, "Please wait before requesting another verification email.")
-        user = self.store.get_user_by_email(normalized)
-        if user and user["verified_at"] is None:
-            self._send_token(user["id"], "verify", normalized)
-
-    def request_password_reset(self, email: object, remote_addr: str) -> None:
-        normalized = _email(email)
-        if not self._rate_allowed("reset-ip", remote_addr, 5, 3600):
-            raise AuthError(429, "Please wait before requesting another reset email.")
-        user = self.store.get_user_by_email(normalized)
-        if user and user["verified_at"] is not None:
-            self._send_token(user["id"], "reset", normalized)
-
-    def reset_password(self, token: object, password: object) -> None:
-        password = _validate_password(password)
-        user_id = self.store.consume_auth_token(_digest(_token(token)), "reset")
-        if user_id is None:
-            raise AuthError(400, "This password-reset link is invalid or expired.")
-        self.store.update_password(user_id, hash_password(password))
-
     @staticmethod
     def session_cookie(token: str, secure: bool, max_age: int) -> str:
         parts = [
@@ -145,31 +107,6 @@ class AuthService:
         if secure:
             parts.append("Secure")
         return "; ".join(parts)
-
-    def _send_token(self, user_id: int, purpose: str, email: str) -> None:
-        token = _random_token()
-        expires_in = timedelta(hours=24 if purpose == "verify" else 1)
-        self.store.create_auth_token(
-            user_id,
-            _digest(token),
-            purpose,
-            _iso_after(delta=expires_in),
-        )
-        public_url = os.environ.get("MARGIN_PUBLIC_URL", "").rstrip("/")
-        if not public_url:
-            raise AuthError(503, "Email delivery is not configured for this application.")
-        query = "verify" if purpose == "verify" else "reset"
-        subject = "Verify your Margin account" if purpose == "verify" else "Reset your Margin password"
-        message = EmailMessage()
-        message["Subject"] = subject
-        message["From"] = _smtp_setting("MARGIN_SMTP_FROM")
-        message["To"] = email
-        message.set_content(
-            f"Use this one-time link within {'24 hours' if purpose == 'verify' else '1 hour'}:\n\n"
-            f"{public_url}/?{query}={quote(token)}\n\n"
-            "If you did not request this, you can ignore this email."
-        )
-        _send_email(message)
 
     def _rate_allowed(self, purpose: str, value: str, limit: int, window: int) -> bool:
         bucket = _digest(f"{purpose}:{value}")
@@ -211,40 +148,6 @@ def verify_password(password: str, encoded: str) -> bool:
 DUMMY_PASSWORD_HASH = hash_password("not-a-real-user-password")
 
 
-def _send_email(message: EmailMessage) -> None:
-    host = _smtp_setting("MARGIN_SMTP_HOST")
-    try:
-        port = int(os.environ.get("MARGIN_SMTP_PORT", "587"))
-    except ValueError as exc:
-        raise AuthError(503, "Email service configuration is invalid.") from exc
-    if not 1 <= port <= 65535:
-        raise AuthError(503, "Email service configuration is invalid.")
-    username = _smtp_setting("MARGIN_SMTP_USERNAME")
-    password = _smtp_setting("MARGIN_SMTP_PASSWORD")
-    timeout = 15
-    try:
-        if port == 465:
-            with smtplib.SMTP_SSL(host, port, timeout=timeout, context=ssl.create_default_context()) as server:
-                server.login(username, password)
-                server.send_message(message)
-        else:
-            with smtplib.SMTP(host, port, timeout=timeout) as server:
-                server.ehlo()
-                server.starttls(context=ssl.create_default_context())
-                server.ehlo()
-                server.login(username, password)
-                server.send_message(message)
-    except (OSError, smtplib.SMTPException) as exc:
-        raise AuthError(503, "Email could not be sent. Check the email service configuration.") from exc
-
-
-def _smtp_setting(name: str) -> str:
-    value = os.environ.get(name, "").strip()
-    if not value:
-        raise AuthError(503, "Email delivery is not configured for this application.")
-    return value
-
-
 def _email(value: object) -> str:
     if not isinstance(value, str):
         raise AuthError(400, "Enter a valid email address.")
@@ -257,12 +160,6 @@ def _email(value: object) -> str:
 def _validate_password(value: object) -> str:
     if not isinstance(value, str) or len(value) < 12 or len(value) > 256:
         raise AuthError(400, "Use a password between 12 and 256 characters.")
-    return value
-
-
-def _token(value: object) -> str:
-    if not isinstance(value, str) or not 32 <= len(value) <= 128:
-        raise AuthError(400, "This link is invalid or expired.")
     return value
 
 
