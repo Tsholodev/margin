@@ -20,8 +20,8 @@ location with `MARGIN_DATA_DIR` or the complete database file path with
 database is not durable across restarts or deploys. Account access prevents
 other signed-in users from accessing your notes through the app; the database
 itself is still stored on the hosting provider, and free-tier data can be lost.
-Existing shared-demo notes are left unassigned during the account migration
-and are not shown to any account.
+Existing legacy notes without an account owner are left unassigned during the
+account migration and are not shown to any account.
 
 ## Run it
 

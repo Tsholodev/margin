@@ -239,6 +239,10 @@ class ServerTests(unittest.TestCase):
     def test_save_rank_done_and_ask(self):
         page = self._request("/")
         self.assertIn("Margin", page)
+        self.assertIn("Your private workspace", page)
+        self.assertIn("Notes and actions are scoped to your account", page)
+        self.assertNotIn("shared public demo", page.lower())
+        self.assertNotIn("visitors can see", page.lower())
 
         saved = self._request(
             "/api/notes",

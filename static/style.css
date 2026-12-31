@@ -221,7 +221,7 @@ button:disabled { cursor: wait; opacity: 0.68; }
   border-top: 1px solid var(--line);
 }
 
-.demo-indicator { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-soft); font-size: 11px; font-weight: 650; }
+.workspace-indicator { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-soft); font-size: 11px; font-weight: 650; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #7d9876; box-shadow: 0 0 0 3px #e9eee5; }
 .sidebar-note { color: var(--muted-light); font-family: var(--serif); font-size: 13px; font-style: italic; }
 
